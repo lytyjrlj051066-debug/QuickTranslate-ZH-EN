@@ -1,0 +1,39 @@
+# Only the Python worker belongs in the source tree.
+/engine/*
+!/engine/translate.py
+
+# Local configuration, temporary files and credentials
+preferences.json*
+*.user
+*.suo
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.log
+*.tmp
+*.bak
+*.lnk
+*.db
+*.db-*
+*.sqlite*
+__pycache__/
+*.py[cod]
+
+# Development and binary distributions
+.vs/
+.vscode/
+.idea/
+bin/
+obj/
+dist/
+runtime/
+*.zip
+*.7z
+*.exe
+*.dll
+*.pyd
+*.pdb
+*.model
+*.bin

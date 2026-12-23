@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="Current" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildToolsPath)\Microsoft.Common.props" Condition="Exists('$(MSBuildToolsPath)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>中英快译</AssemblyName>
+    <RootNamespace>QuickZh</RootNamespace>
+    <StartupObject>QuickZh.Program</StartupObject>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <OutputPath>bin\$(Platform)\$(Configuration)\</OutputPath>
+    <ApplicationManifest>src\app.manifest</ApplicationManifest>
+    <ApplicationIcon>src\app.ico</ApplicationIcon>
+    <CodePage>65001</CodePage>
+    <Deterministic>true</Deterministic>
+    <Optimize Condition="'$(Configuration)' == 'Release'">true</Optimize>
+    <DebugSymbols Condition="'$(Configuration)' == 'Debug'">true</DebugSymbols>
+    <DebugType Condition="'$(Configuration)' == 'Debug'">full</DebugType>
+    <WindowsSdkVersion Condition="'$(WindowsSdkVersion)' == ''">10.0.26100.0</WindowsSdkVersion>
+    <WindowsSdkRoot Condition="'$(WindowsSdkRoot)' == ''">$(MSBuildProgramFiles32)\Windows Kits\10</WindowsSdkRoot>
+    <WinMDPath Condition="'$(WinMDPath)' == ''">$(WindowsSdkRoot)\UnionMetadata\$(WindowsSdkVersion)\Windows.winmd</WinMDPath>
+    <RuntimeDir>$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319</RuntimeDir>
+  </PropertyGroup>
+
+  <!-- A local build may use the in-box .NET Framework 4.8 assemblies when the targeting pack is unavailable. -->
+  <PropertyGroup Condition="!Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\mscorlib.dll') and Exists('$(RuntimeDir)\mscorlib.dll')">
+    <FrameworkPathOverride>$(RuntimeDir)</FrameworkPathOverride>
+    <_TargetFrameworkDirectories>$(RuntimeDir)</_TargetFrameworkDirectories>
+    <_FullFrameworkReferenceAssemblyPaths>$(RuntimeDir)</_FullFrameworkReferenceAssemblyPaths>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Runtime;System.Runtime.InteropServices.WindowsRuntime;System.Collections;System.Threading.Tasks;System.Runtime.WindowsRuntime">
+      <HintPath>$(RuntimeDir)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="WindowsBase;UIAutomationClient;UIAutomationTypes">
+      <HintPath>$(RuntimeDir)\WPF\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows">
+      <HintPath>$(WinMDPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="src\App.cs" />
+    <Compile Include="src\Arrows.cs" />
+    <Compile Include="src\Clip.cs" />
+    <Compile Include="src\Editor.cs" />
+    <Compile Include="src\Ocr.cs" />
+    <Compile Include="src\Translation.cs" />
+    <Compile Include="src\Views.cs" />
+    <None Include="src\app.ico" />
+    <None Include="src\app.manifest" />
+    <None Include="engine\translate.py" />
+  </ItemGroup>
+  <Target Name="CheckPlatformAndSdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(Platform)' != 'x64'" Text="Select the x64 platform." />
+    <Error Condition="!Exists('$(WinMDPath)')" Text="Missing Windows.winmd at $(WinMDPath). Specify /p:WindowsSdkVersion or /p:WinMDPath. See BUILD.md." />
+  </Target>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
