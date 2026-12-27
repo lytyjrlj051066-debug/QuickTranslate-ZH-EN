@@ -15,24 +15,59 @@ using System.Windows.Forms;
 
 namespace QuickZh {
 internal static class Startup {
-    internal static string Link {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"中英快译.lnk");}}
-    internal static bool On {get{return File.Exists(Link);}}
+    internal enum State { Absent, ThisCopy, OtherCopy, Unknown }
+    internal static string Link {get{
+        var folder=Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        if(String.IsNullOrWhiteSpace(folder))throw new IOException("无法找到当前用户的启动目录。");
+        return Path.Combine(folder,"中英快译.lnk");
+    }}
+    internal static State Classify(string target,string program){
+        if(String.IsNullOrWhiteSpace(target)||String.IsNullOrWhiteSpace(program))return State.Unknown;
+        return String.Equals(target,program,StringComparison.OrdinalIgnoreCase)?State.ThisCopy:State.OtherCopy;
+    }
+    internal static State Inspect(){
+        object shell=null,shortcut=null;
+        try{
+            var file=Link;
+            try{
+                var flags=File.GetAttributes(file);
+                if((flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)return State.Unknown;
+            }catch(FileNotFoundException){return State.Absent;}
+            Type st=Type.GetTypeFromProgID("WScript.Shell");
+            shell=Activator.CreateInstance(st);
+            // Opening an existing link only. Inspection never calls Save or Run.
+            shortcut=st.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{file});
+            var target=(string)shortcut.GetType().InvokeMember("TargetPath",BindingFlags.GetProperty,null,shortcut,null);
+            return Classify(target,Application.ExecutablePath);
+        }catch{return State.Unknown;}
+        finally{
+            if(shortcut!=null)Marshal.ReleaseComObject(shortcut);
+            if(shell!=null)Marshal.ReleaseComObject(shell);
+        }
+    }
+    internal static bool? Requested(State initial,bool selected){
+        if(initial!=State.Absent&&initial!=State.ThisCopy)return null;
+        return selected==(initial==State.ThisCopy)?(bool?)null:selected;
+    }
+    internal static bool CanChange(State current,bool on){
+        return current==(on?State.Absent:State.ThisCopy);
+    }
     internal static void Set(bool on){
-        if(!on&&!On)return;
+        if(!CanChange(Inspect(),on))throw new IOException("启动项已变化，未覆盖原快捷方式。");
         Type shellType=Type.GetTypeFromProgID("WScript.Shell");
         object shell=Activator.CreateInstance(shellType);object shortcut=null;
         try{
             shortcut=shellType.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{Link});
             Type type=shortcut.GetType();
             string path=(string)type.InvokeMember("TargetPath",BindingFlags.GetProperty,null,shortcut,null);
-            if(On && !String.Equals(path,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))throw new Exception("启动文件夹已有其他同名快捷方式。");
+            if(File.Exists(Link) && !String.Equals(path,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))throw new Exception("启动文件夹已有其他同名快捷方式。");
             if(!on){File.Delete(Link);return;}
-            if(On)return;
+            if(File.Exists(Link))return;
             Action<string,object> set=(k,v)=>type.InvokeMember(k,BindingFlags.SetProperty,null,shortcut,new[]{v});
             set("TargetPath",Application.ExecutablePath);set("Arguments","--tray");set("WorkingDirectory",Options.Root);
             set("Description","中英快译 · 截图查词与输入框翻译");set("IconLocation",Application.ExecutablePath+",0");
             type.InvokeMember("Save",BindingFlags.InvokeMethod,null,shortcut,null);
-            if(!On)throw new IOException();
+            if(Inspect()!=State.ThisCopy)throw new IOException();
         }finally{if(shortcut!=null)Marshal.ReleaseComObject(shortcut);Marshal.ReleaseComObject(shell);}
     }
 }
@@ -185,10 +220,10 @@ internal sealed class Tray : ApplicationContext {
         prefWindow.HandleDestroyed+=(s,e)=>shortcuts.SettingsWindow=IntPtr.Zero;
         prefWindow.Show();prefWindow.Activate();
     }
-    string Change(Options p,bool login){
+    string Change(Options p,bool? login){
         if(active!=null)return "正在翻译，请稍后保存。";
         if(p.Capture==p.English)return "请为两项功能选择不同的组合键。";
-        bool old=Startup.On;
+        bool linkChanged=false;
         bool rebind=!paused && (p.Capture!=prefs.Capture || p.English!=prefs.English || issue!=null);
         if(!Hotkeys.Supported(p))return "请选择方向键组合，或为两项功能设置字母组合键。";
         string problem=rebind?shortcuts.Bind(p):null;
@@ -197,10 +232,13 @@ internal sealed class Tray : ApplicationContext {
             if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();return "已保留仅预览设置。";
         }
         try{
-            if(old!=login)Startup.Set(login);p.Save();
+            if(login.HasValue){Startup.Set(login.Value);linkChanged=true;}
+            p.Save();
         }catch{
-            try{if(Startup.On!=old)Startup.Set(old);}catch{}
-            if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();return "未能保存，当前设置未变。请核对原配置、文件权限及备份。";
+            bool rollbackFailed=false;
+            try{if(linkChanged)Startup.Set(!login.Value);}catch{rollbackFailed=true;}
+            if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();
+            return rollbackFailed?"设置未保存，启动项未能恢复。请核对 Windows 启动文件夹。":"未能保存。请核对原配置、启动项、文件权限及备份。";
         }
         prefs=p;issue=null;UpdateTray();if(view!=null && !view.IsDisposed)view.Close();return null;
     }

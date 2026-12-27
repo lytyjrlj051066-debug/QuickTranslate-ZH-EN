@@ -212,9 +212,11 @@ internal sealed class PrefView : Sheet {
     Label keyName,extraName,guide,status,offlineInfo;
     Button capture,english;
     CheckBox preview,compat,login,whole,service;
-    Func<Options,bool,string> save;
+    Func<Options,bool?,string> save;
+    readonly Startup.State startupState;
     string[] ids;
-    public PrefView(Options prefs,Func<Options,bool,string> apply):base("中英快译设置 · v1.1.0",556,582,Cursor.Position){
+    public PrefView(Options prefs,Func<Options,bool?,string> apply):this(prefs,apply,Startup.Inspect()){}
+    internal PrefView(Options prefs,Func<Options,bool?,string> apply,Startup.State state):base("中英快译设置 · v1.1.0",556,582,Cursor.Position){
         original=prefs.Copy();save=apply;TopMost=false;ShowInTaskbar=true;
         Caption("快捷键",24,12,175,35,13f,true,Ink);
         Caption("按住 ↓，在 0.25 秒内按 ← 或 →",196,15,329,27,9f,false,Muted).TextAlign=ContentAlignment.MiddleRight;
@@ -247,7 +249,11 @@ internal sealed class PrefView : Sheet {
         compat=Check("允许通过剪贴板替换可核实的网页或聊天选区",362,prefs.AllowCompat);
         whole=Check("无选区时允许核对并翻译整个输入框",396,prefs.AllowWhole);
         service=Check("允许使用所选翻译服务，每次发送前核对原文",430,prefs.AllowService);
-        login=Check("登录 Windows 后自动运行",464,Startup.On);
+        startupState=state;
+        string label=state==Startup.State.OtherCopy?"登录启动项指向其他副本，已保留原快捷方式":
+            state==Startup.State.Unknown?"无法核对登录启动项，已保留原设置":"登录 Windows 后自动运行此副本";
+        login=Check(label,464,state==Startup.State.ThisCopy);login.Name="Login";
+        login.Enabled=state==Startup.State.ThisCopy||state==Startup.State.Absent;
         status=Caption("",24,495,508,30,9.1f,false,Color.FromArgb(171,60,30));
         selected=Math.Max(0,Array.IndexOf(ids,prefs.Channel));Change();status.Text=prefs.Notice??"";
         var dismiss=Btn("取消",311,529,98,36,false);dismiss.Click+=(o,e)=>Close();
@@ -304,7 +310,7 @@ internal sealed class PrefView : Sheet {
                 case "libre":p.LibreKey=Options.Protect(key.Text);p.Server=extra.Text.Trim();break;
                 case "ollama":p.LocalModel=extra.Text.Trim();break;
             }
-            if(p.AllowService)p.Validate();string issue=save(p,login.Checked);
+            if(p.AllowService)p.Validate();string issue=save(p,Startup.Requested(startupState,login.Checked));
             if(String.IsNullOrEmpty(issue))Close();else status.Text=issue;
         }catch(Exception ex){status.Text=ex.Message;}
     }

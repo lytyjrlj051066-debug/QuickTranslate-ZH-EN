@@ -16,6 +16,28 @@ internal static class Regression {
     static void Throws<T>(Action fn,string name) where T:Exception {
         try{fn();}catch(T){Check(true,name);return;}Check(false,name);
     }
+    static void StartupCases(){
+        const string own=@"D:\演示 副本\中英快译.exe";
+        Check(Startup.Classify(own,own)==Startup.State.ThisCopy,"own copy");
+        Check(Startup.Classify(own.ToLowerInvariant(),own)==Startup.State.ThisCopy,"case-insensitive program path");
+        Check(Startup.Classify(@"E:\旧版本\中英快译.exe",own)==Startup.State.OtherCopy,"other copy");
+        Check(Startup.Classify("",own)==Startup.State.Unknown,"unreadable target");
+        foreach(Startup.State s in Enum.GetValues(typeof(Startup.State))){
+            foreach(bool on in new[]{true,false}){
+                bool? wanted=Startup.Requested(s,on);
+                bool ok=on?s==Startup.State.Absent:s==Startup.State.ThisCopy;
+                Check(wanted.HasValue==ok&&(!ok||wanted.Value==on),"request "+s+" "+on);
+                Check(Startup.CanChange(s,on)==ok,"stale guard "+s+" "+on);
+            }
+            using(var form=new PrefView(new Options(),(opts,change)=>null,s)){
+                var box=form.Controls.OfType<CheckBox>().Single(c=>c.Name=="Login");
+                Check(box.Checked==(s==Startup.State.ThisCopy),"correct startup display "+s);
+                Check(box.Enabled==(s==Startup.State.Absent||s==Startup.State.ThisCopy),"correct ownership "+s);
+                Check(!form.Visible,"hidden ownership test");
+            }
+        }
+        Console.WriteLine("PASS four startup states, explicit changes only, stale and unrelated shortcuts protected (no link changed)");
+    }
     static void SafeCases(){
         Action<string,string> reject=(a,b)=>Check(!Draft.Safe(a,b),"must preview: "+a+" / "+b);
         reject(@"文件 D:\My Files\a.txt",@"File D:\My Files\b.txt");
@@ -274,12 +296,13 @@ internal static class Regression {
             Directory.CreateDirectory(sandbox);Console.WriteLine(Path.GetFileName(sandbox));
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             int prior=Legacy.Run();Console.WriteLine("Legacy PASS "+prior);
-            SafeCases();Config();Lifecycle();Console.WriteLine("Safety & config PASS "+count);
+            SafeCases();Config();Lifecycle();StartupCases();Console.WriteLine("Safety & config PASS "+count);
             Task.Run(()=>NetworkAndOffline()).GetAwaiter().GetResult();
             var cfg=new Options{Channel="libre",Server="https://service.invalid/translate",AllowService=true};
             Snap(new ReviewWindow(new RequestReview("只发送这段测试文字","zh_en",cfg,Scope.Selection)),"send");
             Snap(new PrefView(new Options(),(opt,login)=>null),"options");
-            Snap(new PrefView(cfg,(opt,login)=>null),"online");
+            Snap(new PrefView(cfg,(opt,login)=>null,Startup.State.Absent),"online");
+            Snap(new PrefView(new Options(),(opt,login)=>null,Startup.State.OtherCopy),"other-copy");
             using(var engine=new Engine()){
                 var view=new ResultView(engine,cfg,"zh_en",new Rectangle(0,0,50,50));
                 view.Display("室外温度是零下 12 摄氏度。",new Answer{text="The outdoor temperature is -12°C."},"请核对温度、金额、尺寸或范围，请人工复核。");
