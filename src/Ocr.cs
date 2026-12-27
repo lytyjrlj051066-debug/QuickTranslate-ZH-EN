@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
@@ -14,9 +14,16 @@ using Windows.Media.Ocr;
 
 namespace QuickZh {
 internal static class ReadScreen {
-    internal static async Task<string> Recognize(Bitmap input) {
-        OcrEngine rec=OcrEngine.TryCreateFromLanguage(new Language("en-US"));
-        if(rec==null)throw new Exception("未找到 Windows 英语 OCR，请安装英语文字识别组件。");
+    internal sealed class Unavailable : Exception {
+        internal Unavailable():base("未找到 Windows 英语 OCR。可以手动输入英文，再按 Ctrl+Enter 翻译。"){}
+    }
+    internal static Task<string> Recognize(Bitmap input) {
+        return Recognize(input,()=>OcrEngine.TryCreateFromLanguage(new Language("en-US")));
+    }
+    internal static async Task<string> Recognize(Bitmap input,Func<OcrEngine> create) {
+        OcrEngine rec;
+        try{rec=create();}catch(Exception){throw new Unavailable();}
+        if(rec==null)throw new Unavailable();
         int maximum=Math.Min((int)OcrEngine.MaxImageDimension,3600);
         double factor=Math.Min(2.0,(maximum-28.0)/Math.Max(input.Width,input.Height));
         int w=Math.Max(1,(int)Math.Round(input.Width*factor)),h=Math.Max(1,(int)Math.Round(input.Height*factor));

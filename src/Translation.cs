@@ -31,6 +31,10 @@ internal sealed class Options {
     public int Revision {get;set;}
     internal string Notice;
     internal bool KeepBackup;
+    // Only remember the local source that this editor actually read. Private fields
+    // never enter the serialized preferences or the service payload.
+    private string readPath;
+    private byte[] readImage;
     internal string Effective {get{return AllowService?Channel:"offline";}}
     public Options(){
         Capture=ArrowSequence.Capture; English=ArrowSequence.English; Channel="offline";Revision=2;
@@ -43,9 +47,14 @@ internal sealed class Options {
     internal static JavaScriptSerializer Json {get{return new JavaScriptSerializer{MaxJsonLength=1024*1024};}}
     public static Options Load(){return ReadAt(FileName);}
     internal static Options ReadAt(string file){
-        if(!File.Exists(file))return new Options();
+        file=Path.GetFullPath(file);
+        if(!File.Exists(file))return new Options{readPath=file};
+        byte[] original=null;
         try{
-            var bytes=File.ReadAllText(file,new UTF8Encoding(false,true));
+            original=ReadImage(file);
+            string bytes;
+            using(var input=new StreamReader(new MemoryStream(original),new UTF8Encoding(false,true),true))
+                bytes=input.ReadToEnd();
             var fields=Json.DeserializeObject(bytes) as Dictionary<string,object>;
             if(fields==null)throw new InvalidDataException();
             var p=Json.Deserialize<Options>(bytes);
@@ -63,21 +72,49 @@ internal sealed class Options {
                 p.Notice="密钥无法读取，已切换离线预览。重新配置前请保留旧文件。";
             }
             if(p.AllowService){try{p.Validate();}catch{p.AllowService=false;p.Preview=true;p.KeepBackup=true;p.Notice="服务设置不完整，已切换到离线预览。";}}
+            p.readPath=file;p.readImage=original;
             return p;
-        }catch{return new Options{KeepBackup=true,Notice="配置无法读取，已使用离线预览。手动保存时会备份旧文件。"};}
+        }catch{return new Options{readPath=file,readImage=original,KeepBackup=true,Notice="配置无法读取，已使用离线预览。手动保存时会备份旧文件。"};}
+    }
+    static byte[] ReadImage(string file){
+        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var reader=new BinaryReader(stream)){
+            if(stream.Length>4*1024*1024)throw new IOException();
+            int n=(int)stream.Length;
+            byte[] bytes=reader.ReadBytes(n);
+            if(bytes.Length!=n)throw new EndOfStreamException();
+            return bytes;
+        }
     }
     internal static readonly Dictionary<string,string> Labels=new Dictionary<string,string>{
         {"offline","仅本机离线"},{"ollama","本机 Ollama 优先"},{"deepl","DeepL API 优先"},{"azure","微软 Azure 翻译优先"},{"libre","LibreTranslate 优先"}
     };
     public void Save(){SaveAt(FileName);}
     internal void SaveAt(string file){
-        var tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        file=Path.GetFullPath(file);
+        bool tracked=String.Equals(file,readPath,StringComparison.OrdinalIgnoreCase);
+        string token=file+"."+Guid.NewGuid().ToString("N");
+        string tmp=token+".tmp", backup=token+".bak";
         try{
             string data=Json.Serialize(this);
             File.WriteAllText(tmp,data,new UTF8Encoding(false));
             if(File.ReadAllText(tmp,Encoding.UTF8)!=data)throw new IOException();
-            if(File.Exists(file))File.Replace(tmp,file,KeepBackup?file+"."+Guid.NewGuid().ToString("N")+".bak":null);
+            byte[] image=ReadImage(tmp);
+            bool exists=File.Exists(file);
+            if(tracked && (exists!=(readImage!=null) || (exists&&!ReadImage(file).SequenceEqual(readImage))))
+                throw new IOException("设置已在外部变更，请核对原件。");
+            if(exists)File.Replace(tmp,file,backup);
             else File.Move(tmp,file);
+            try{
+                if(exists && tracked && !ReadImage(backup).SequenceEqual(readImage))throw new IOException();
+                if(!ReadImage(file).SequenceEqual(image))throw new IOException();
+            }catch{
+                if(exists)File.Replace(backup,file,token+".failed");
+                else File.Move(file,token+".failed");
+                throw;
+            }
+            if(exists&&!KeepBackup){try{File.Delete(backup);}catch{}}
+            readPath=file;readImage=image;
             KeepBackup=false;Notice=null;
         }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
     }
@@ -189,7 +226,7 @@ internal sealed class Engine : IDisposable {
         cfg.Channel=cfg.Effective;
         if(cfg.Channel!="offline")cfg.Validate();
         if(scope==Scope.Whole || cfg.Channel!="offline"){
-            if(Regex.IsMatch(text,@"[\x00-\x08\x0B\x0C\x0E-\x1F\u202A-\u202E\u2066-\u2069]"))throw new OperationCanceledException();
+            if(!Review.CanDisplay(text))throw new OperationCanceledException();
             var request=new RequestReview(text,pair,cfg,scope);
             if(Confirm==null || !Confirm(request))throw new OperationCanceledException();
             token.ThrowIfCancellationRequested();
@@ -272,4 +309,3 @@ internal sealed class Engine : IDisposable {
     }
 }
 }
-

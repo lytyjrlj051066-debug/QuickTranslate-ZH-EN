@@ -20,6 +20,13 @@ internal static class Review {
     static Regex R(string s){return new Regex(s,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(160));}
     static readonly Regex Opaque=R(opaquePattern),Numbers=R(numberPattern),Sensitive=R(sensitivePattern);
     static readonly Regex Invalid=R(@"[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069\ufffc\u2581]|QZX|<unk>");
+    // Paths with spaces and internationalized URLs can contain characters beyond
+    // the ASCII tokens below. Never auto-write a partial or ambiguous match.
+    static readonly Regex ComplexLiteral=R(@"\\|(?:https?://|www\.)[^\s]*[^\x00-\x7F\s]|[^\x00-\x7F\s]+@|@[^\s]*[^\x00-\x7F\s]");
+    static readonly Regex Ambiguous=R(@"(?<!\d)\.\s*\d|\p{Cf}|[{}\\/]|[一二三四五六七八九十百千万亿两]+(?:件|个|支|台|份|次|只|本|人|张|盒|箱|套|米|克|元|万|亿)");
+    internal static bool CanDisplay(string text){
+        return !String.IsNullOrWhiteSpace(text) && !Regex.IsMatch(text,@"[\x00-\x08\x0B\x0C\x0E-\x1F\u007F-\u009F\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]");
+    }
     static string[] Parts(Regex r,string s){return r.Matches(s).Cast<Match>().Select(m=>m.Value).ToArray();}
     static string CountUnit(string suffix){
         var m=Regex.Match(suffix,@"^\s*(件|个|台|份|次|只|本|人|张|盒|箱|套|[a-zA-Z]+)",RegexOptions.CultureInvariant);
@@ -45,15 +52,17 @@ internal static class Review {
     internal static string Reason(string source,string target){
         if(String.IsNullOrWhiteSpace(source)||String.IsNullOrWhiteSpace(target)||source.Length>10000 ||
            target.Length>Math.Max(180,source.Length*10)||target.Length<source.Length/5)return "请核对译文长度";
-        if(!Regex.IsMatch(target,"[a-zA-Z]")||Draft.HasHan(target)||Invalid.IsMatch(source)||Invalid.IsMatch(target))return "请核对文字和格式";
+        if(!Regex.IsMatch(target,"[a-zA-Z]")||Draft.HasHan(target)||!CanDisplay(source)||!CanDisplay(target)||Invalid.IsMatch(source)||Invalid.IsMatch(target))return "请核对文字和格式";
         try{
             string[] a=Draft.Normalize(source).Split('\n'),b=Draft.Normalize(target).Split('\n');
             if(a.Length!=b.Length)return "换行数有变化";
             for(int i=0;i<a.Length;i++){
                 if(String.IsNullOrWhiteSpace(a[i])!=String.IsNullOrWhiteSpace(b[i]))return "空行位置有变化";
+                if(ComplexLiteral.IsMatch(a[i])||ComplexLiteral.IsMatch(b[i]))return "请核对路径或含特殊字符的链接";
                 if(!Parts(Opaque,a[i]).SequenceEqual(Parts(Opaque,b[i])))return "请核对链接、路径或占位符";
                 var x=Opaque.Replace(a[i]," ").Normalize(NormalizationForm.FormKC);
                 var y=Opaque.Replace(b[i]," ").Normalize(NormalizationForm.FormKC);
+                if(Ambiguous.IsMatch(x)||Ambiguous.IsMatch(y))return "请核对小数、数量或特殊符号";
                 if(Sensitive.IsMatch(x)||Sensitive.IsMatch(y))return "请核对温度、金额、尺寸或范围";
                 if(!NumericTokens(x).SequenceEqual(NumericTokens(y)))return "数字、次数、顺序或单位有变化";
             }

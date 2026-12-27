@@ -162,7 +162,11 @@ internal sealed class Tray : ApplicationContext {
     }
     void TogglePause(){
         paused=!paused;
-        if(paused){shortcuts.Clear();issue=null;}
+        if(paused){
+            shortcuts.Clear();issue=null;
+            if(active!=null)active.Cancel();
+            if(capture!=null&&!capture.IsDisposed)capture.Close();
+        }
         else issue=shortcuts.Bind(prefs);
         UpdateTray();if(issue!=null)Tell(issue);
     }
@@ -196,7 +200,7 @@ internal sealed class Tray : ApplicationContext {
             if(old!=login)Startup.Set(login);p.Save();
         }catch{
             try{if(Startup.On!=old)Startup.Set(old);}catch{}
-            if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();return "未能保存，原设置已保留。请检查文件权限。";
+            if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();return "未能保存，当前设置未变。请核对原配置、文件权限及备份。";
         }
         prefs=p;issue=null;UpdateTray();if(view!=null && !view.IsDisposed)view.Close();return null;
     }
@@ -232,7 +236,12 @@ internal sealed class Tray : ApplicationContext {
                 var box=overlay.Area;
                 overlay.Dispose();token.ThrowIfCancellationRequested();
                 var card=NewView("en_zh",box,"",null,"正在本机识别英文…");
-                string raw=await ReadScreen.Recognize(piece);
+                string raw;
+                try{raw=await ReadScreen.Recognize(piece);}
+                catch(ReadScreen.Unavailable ex){
+                    if(!card.IsDisposed&&!token.IsCancellationRequested)card.Display("",null,ex.Message);
+                    return;
+                }
                 if(card.IsDisposed||token.IsCancellationRequested)return;
                 if(String.IsNullOrWhiteSpace(raw)){card.Display("",null,"未识别到英文，请放大文字后再框选。");return;}
                 card.Display(raw,null,"");await card.Translate(Scope.Screenshot,token);
@@ -301,23 +310,27 @@ internal class Program {
     public static readonly string Instance=@"Local\QuickZh.Translate."+WindowsIdentity.GetCurrent().User.Value;
     [STAThread] public static int Main(string[] args){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        return RunSingle(Instance,args,open=>{
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException+=(s,e)=>{ };
+            Application.Run(new Tray(open));
+        });
+    }
+    internal static int RunSingle(string name,string[] args,Action<bool> run){
         bool created;
-        using(var mutex=new Mutex(true,Instance,out created)){
+        using(var mutex=new Mutex(true,name,out created)){
             if(!created){
                 if(!args.Contains("--tray")){
-                    try{using(var signal=EventWaitHandle.OpenExisting(Instance+(args.Contains("--quit")?"-quit":"-show")))signal.Set();}catch{}
+                    try{using(var signal=EventWaitHandle.OpenExisting(name+(args.Contains("--quit")?"-quit":"-show")))signal.Set();}catch{}
                 }
                 return 0;
             }
-            if(args.Contains("--quit"))return 0;
             try{
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException+=(s,e)=>{ };
-                Application.Run(new Tray(!args.Contains("--tray")));return 0;
+                if(!args.Contains("--quit"))run(!args.Contains("--tray"));
+                return 0;
             }catch{return 1;}
             finally{mutex.ReleaseMutex();}
         }
     }
 }
 }
-

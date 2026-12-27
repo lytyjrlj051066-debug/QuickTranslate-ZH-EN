@@ -18,6 +18,18 @@ internal static class Regression {
     }
     static void SafeCases(){
         Action<string,string> reject=(a,b)=>Check(!Draft.Safe(a,b),"must preview: "+a+" / "+b);
+        reject(@"文件 D:\My Files\a.txt",@"File D:\My Files\b.txt");
+        reject("文件 /home/user/demo.txt","File /home/user/new.txt");
+        reject("文件 ./images/demo.png","File ./images/new.png");
+        reject("地址 https://example.org/测试","URL https://example.org/");
+        reject("改成 .5","Change to .8");
+        reject("参数 - .5","Value .5");
+        reject("买十二盒","Buy two boxes");
+        reject("请处理 {name!r}","Process {key!r}");
+        reject("分配 \u200B2","Assign 2");
+        Check(Draft.Safe("邮件 demo@example.org","Email demo@example.org"),"same email");
+        Check(Draft.Safe("网址 https://example.org/part_2?q=5","URL https://example.org/part_2?q=5"),"literal url same");
+        Check(!Review.CanDisplay("visible\u200Bhidden")&&!Review.CanDisplay("a\u202eb")&&Review.CanDisplay("a\nb\tc"),"visible payload");
         reject("请买12件","Buy 120 pieces");
         reject("请买12件","Buy 13 pieces");
         reject("请买12件","Buy 12 boxes");
@@ -75,6 +87,34 @@ internal static class Regression {
         Check(!Draft.Safe("温度 12 度","Temperature 12"),"temperature unit");
         Check(!Hotkeys.Supported(new Options{Capture="Ctrl+Alt+Q",English="Alt+Ctrl+Q"}),"equivalent bindings");
     }
+    static void Lifecycle(){
+        string key=@"Local\QuickZh.Test."+Guid.NewGuid().ToString("N");
+        int runs=0;
+        Action<bool> block=v=>{runs++;};
+        Check(Program.RunSingle(key,new[]{"--quit"},block)==0 && runs==0,"no owner exit");
+        int result=Program.RunSingle(key,new[]{"--tray"},open=>{
+            Check(!open,"tray mode");
+            using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,key+"-show"))
+            using(var quit=new EventWaitHandle(false,EventResetMode.AutoReset,key+"-quit")){
+                Check(Program.RunSingle(key,new string[0],block)==0 && show.WaitOne(200) && !quit.WaitOne(0),"show one settings");
+                Check(Program.RunSingle(key,new[]{"--tray"},block)==0 && !show.WaitOne(0)&&!quit.WaitOne(0),"tray stays quiet");
+                Check(Program.RunSingle(key,new[]{"--quit"},block)==0 && quit.WaitOne(200)&&!show.WaitOne(0),"forward exit");
+            }
+        });
+        Check(result==0&&runs==0,"owner only");
+        Check(Program.RunSingle(key,new string[0],open=>{if(open)runs++;})==0&&runs==1,"reopen after quit");
+        using(var bitmap=new Bitmap(24,24)){
+            Throws<ReadScreen.Unavailable>(()=>ReadScreen.Recognize(bitmap,()=>null).GetAwaiter().GetResult(),"missing OCR");
+            Throws<ReadScreen.Unavailable>(()=>ReadScreen.Recognize(bitmap,()=>{throw new InvalidOperationException();}).GetAwaiter().GetResult(),"unavailable OCR");
+        }
+        using(var engine=new Engine()){
+            var view=new ResultView(engine,new Options(),"en_zh",new Rectangle(0,0,50,50));
+            view.Display("",null,new ReadScreen.Unavailable().Message);
+            Check(view.Controls.OfType<Label>().Any(x=>x.Text.Contains("英语 OCR")&&x.Text.Contains("手动")),"manual fallback");
+            Snap(view,"missing-ocr");
+        }
+        Console.WriteLine("Instance signals and missing OCR PASS (isolated owner and hidden fallback window)");
+    }
     static void Config(){
         string file=Path.Combine(sandbox,"偏好 设置.json");
         var o=Options.ReadAt(file);
@@ -101,6 +141,19 @@ internal static class Regression {
             Check(re.Preview&&!re.AllowWhole&&re.Effective=="offline"&&File.ReadAllText(file)==damaged,"corrupt file preserved");
         }
         Throws<IOException>(()=>o.SaveAt(Path.Combine(sandbox,"不存在","prefs.json")),"write failure");
+        var shared=Path.Combine(sandbox,"shared.json");
+        var first=Options.ReadAt(shared);
+        first.SaveAt(shared);
+        var second=Options.ReadAt(shared);
+        first.PinResults=true;first.SaveAt(shared);
+        Throws<IOException>(()=>second.SaveAt(shared),"stale preference edit");
+        Check(Options.ReadAt(shared).PinResults,"preserve a newer preference image");
+        using(File.Open(shared,FileMode.Open,FileAccess.Read,FileShare.None)){
+            var locked=Options.ReadAt(shared);
+            Check(locked.Preview && !locked.AllowService,"cannot read, safe defaults");
+            Throws<IOException>(()=>locked.SaveAt(shared),"locked preference");
+        }
+        Check(Options.ReadAt(shared).PinResults && !File.ReadAllText(shared).Contains("readImage"),"preserve and hide tracking");
         var broken=Path.Combine(sandbox,"blocked.json");File.WriteAllText(broken,"unchanged");
         File.SetAttributes(broken,FileAttributes.ReadOnly);
         bool fail=false;try{o.SaveAt(broken);}catch(IOException){fail=true;}catch(UnauthorizedAccessException){fail=true;}
@@ -147,6 +200,9 @@ internal static class Regression {
             Check(e.Requests==0 && mock.Calls==0 && e.Starts==0,"no network on any refusal");
             cfg.AllowWhole=true;
             await Canceled(e.Translate("shown\\0hidden".Replace("\\0","\0"),"zh_en",cfg,t,Scope.Selection));
+            await Canceled(e.Translate("请看\u200B隐藏","zh_en",cfg,t,Scope.Manual));
+            Check(e.Requests==0 && mock.Calls==0,"zero requests for ambiguous text");
+            Console.WriteLine("PASS refusals, focus changes, changed endpoint, cancellation, hidden text: 0 requests");
             int calls=0;
             foreach(var sc in new[]{Scope.Selection,Scope.Manual,Scope.Screenshot,Scope.Whole}){
                 mock=new Transport();
@@ -156,6 +212,7 @@ internal static class Regression {
                 Check(mock.Body.Contains("你好")&&!mock.Body.Contains("before")&&!mock.Body.Contains("after"),"only the selected middle");
             }
             Check(calls==4,"each service action approved individually");
+            Console.WriteLine("PASS selection/manual/OCR/whole: 1 mock request per approval, only the selected middle of a 3-part draft");
             e.Confirm=req=>true;
             string secret=Options.Protect("test-only");
             foreach(var route in new[]{"azure","deepl","ollama"}){
@@ -185,6 +242,7 @@ internal static class Regression {
                 Console.WriteLine("sample "+i+" "+r.text.Replace("\n"," / "));
             }
             Check(e.Requests==requests&&e.Starts==1,"no extra service + model reuse");
+            Console.WriteLine("PASS local dictionary and two languages: 10 inputs, 1 engine process, 0 additional requests");
         }
         using(var missing=new Engine(null,()=>new Transport(),sandbox)){
             bool failed=false;
@@ -216,7 +274,7 @@ internal static class Regression {
             Directory.CreateDirectory(sandbox);Console.WriteLine(Path.GetFileName(sandbox));
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             int prior=Legacy.Run();Console.WriteLine("Legacy PASS "+prior);
-            SafeCases();Config();Console.WriteLine("Safety & config PASS "+count);
+            SafeCases();Config();Lifecycle();Console.WriteLine("Safety & config PASS "+count);
             Task.Run(()=>NetworkAndOffline()).GetAwaiter().GetResult();
             var cfg=new Options{Channel="libre",Server="https://service.invalid/translate",AllowService=true};
             Snap(new ReviewWindow(new RequestReview("只发送这段测试文字","zh_en",cfg,Scope.Selection)),"send");
