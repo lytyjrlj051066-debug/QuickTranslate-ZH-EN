@@ -2,11 +2,20 @@
 
 Windows x64 的截图查词和输入框中译英工具。默认使用本机 OCR、离线词典和双向翻译模型。无需 API 密钥。
 
-**[已发布版本与下载](https://github.com/lytyjrlj051066-debug/QuickTranslate-ZH-EN/releases)**　·　[升级记录](CHANGELOG.md)　·　[构建与测试](BUILD.md)
+**[下载 v1.1.0 升级包](https://github.com/lytyjrlj051066-debug/QuickTranslate-ZH-EN/releases/download/v1.1.0/QuickTranslate-ZH-EN-v1.1.0-win-x64-upgrade.zip)**　·　[校验值](https://github.com/lytyjrlj051066-debug/QuickTranslate-ZH-EN/releases/download/v1.1.0/QuickTranslate-ZH-EN-v1.1.0-win-x64-upgrade.zip.sha256)　·　[升级记录](CHANGELOG.md)　·　[构建与测试](BUILD.md)
 
 ## 开始使用
 
-把完整 ZIP 解压到独立可写目录。保留中英快译.exe 和同级 engine 文件夹，再双击程序。适用于 Windows 10 或 11 x64，需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库。截图查词还需要 Windows 英语 OCR。缺少该组件时可用结果窗手动输入英文。
+**v1.1.0 需要 v1.0 的离线引擎。** 升级包提供新版程序和翻译脚本，不含 Python 运行库、模型、词典或用户配置。单独解压升级包无法离线查词或翻译。
+
+1. 退出正在运行的快译，保留旧目录。将本版升级包解压到另一个可写目录。
+2. 备好可信的 v1.0 离线资源。没有旧副本时可查看[保留的 v1.0 发行页](https://github.com/lytyjrlj051066-debug/QuickTranslate-ZH-EN/releases/tag/v1.0)。使用该版原始 ZIP 时，先核对下方校验值，解压后无需运行旧程序。
+3. 从旧版 `engine` 中将 `runtime`、`en_zh`、`zh_en`、`notices` 四个文件夹和 `words.db`、`ECDICT-LICENSE.txt` 两个文件复制到新版的 `engine` 下。保留新版 `translate.py`。不要把 `engine` 再套一层，也不要复制他人的配置。
+4. 确认新版 `中英快译.exe` 旁有 `engine`，里面有 `runtime/python.exe` 和上述资源。启动新版，先用 `computer` 验证离线词典，再试两个方向的短句。
+
+v1.0 Windows x64 原始 ZIP 的 SHA-256 为 `512bace7a60dc8d32d802359ddb4eff3ae19a043b67b977a2bbb7d23c3bc7e9b`。
+
+适用于 Windows 10 或 11 x64，需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库。截图查词还需要 Windows 英语 OCR。缺少该组件时可用结果窗手动输入英文。
 
 | 操作 | 使用方法 |
 | --- | --- |
@@ -25,6 +34,6 @@ Windows x64 的截图查词和输入框中译英工具。默认使用本机 OCR�
 
 ## 升级与回退
 
-先退出旧程序并保留整个旧目录，在另一目录解压新包。需迁移时只把自己的旧 engine/preferences.json 复制到新副本的同一位置，使用原 Windows 账号核对配置后手动保存。保存时若发现配置已被修改或占用，将保留当前设置。请备份并核对修改，再重启程序。避免两个版本同时注册快捷键。若登录启动项仍指向旧版，设置窗口会明确提示。此时保存其他设置不会替换旧版快捷方式，下一次登录仍由原启动项决定运行哪个版本。回退前先退出新程序，保留新增配置，恢复原目录的程序和配置。旧版请保持离线和仅预览。
+按上文备好完整离线资源后，如需保留个性化选项，可另将自己的旧 `engine/preferences.json` 复制到新副本的同一位置。使用原 Windows 账号核对配置后手动保存。保存时若发现配置已被修改或占用，将保留当前设置。请备份并核对修改，再重启程序。避免两个版本同时注册快捷键。若登录启动项仍指向旧版，设置窗口会明确提示。此时保存其他设置不会替换旧版快捷方式，下一次登录仍由原启动项决定运行哪个版本。回退前先退出新程序，保留新增配置，恢复原目录的程序和配置。旧版请保持离线和仅预览。
 
-完整运行环境随发行包提供，源码压缩包不含模型和词典。[第三方组件和许可](THIRD-PARTY-NOTICES.md)
+升级包与源码都不重新分发第三方运行时、模型和词典。[第三方组件和许可](THIRD-PARTY-NOTICES.md)

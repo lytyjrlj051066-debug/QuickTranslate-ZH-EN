@@ -1,20 +1,20 @@
 # 中英快译 1.1.0 第三方组件
 
-以下条款分别适用于对应组件。分发 Windows 成品包时请保留组件随附的作者、版权、许可和通知文件。
+v1.1.0 升级包仅提供新版程序、翻译脚本及文档。下列第三方离线资源由已有 v1.0 引擎提供，不在本次升级包内。以下相对路径均指准备好的引擎。请保留各组件原有的作者、版权、许可和通知文件。
 
 | 组件 | 来源和说明 |
 | --- | --- |
 | 中英双向 OPUS-MT 1.9 | 取自 [Argos Translate 语言包](https://github.com/argosopentech/argospm-index)。原模型作者 Jörg Tiedemann 和 Santhosh Thottingal，2020，OPUS-MT — Building open translation services for the World。[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。使用语言包中的模型和分词器，未重新训练。详见 engine/en_zh/README.md 与 engine/zh_en/README.md |
 | ECDICT | [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT)，词条经筛选、合并并建立本地查询索引，MIT 许可见 engine/ECDICT-LICENSE.txt |
 | Python 3.12.10 | [Python Windows 嵌入式发行版](https://www.python.org/downloads/release/python-31210/)，详见 engine/runtime/LICENSE.txt |
-| CTranslate2 4.9.4 | [OpenNMT/CTranslate2](https://github.com/OpenNMT/CTranslate2)，MIT，详见 engine/notices/CTranslate2-LICENSE.txt。该 CPU 发行包不含可选的 NVIDIA cuDNN 动态库 |
+| CTranslate2 4.9.4 | [OpenNMT/CTranslate2](https://github.com/OpenNMT/CTranslate2)，MIT，详见 engine/notices/CTranslate2-LICENSE.txt。旧版公开 CPU 包不含可选的 NVIDIA cuDNN 动态库 |
 | SentencePiece 0.2.3 | [google/sentencepiece](https://github.com/google/sentencepiece)，Apache 2.0，详见 engine/notices/SentencePiece-LICENSE.txt |
 | NumPy 2.5.5、PyYAML 6.0.5 | 详见 engine/runtime/packages 中相应的 dist-info/licenses 目录与各组件内的许可文件 |
 | Intel OpenMP 运行库 | Copyright Intel Corporation. 旧构建记录注明 libiomp5md.dll 与 [Intel 官方再分发包 2025.3.0.640](https://www.nuget.org/packages/intelopenmp.redist.win/2025.3.0.640) 的 x64 运行库逐字节一致。此次核对该文件与上一发行版及对应包记录一致。许可和第三方通知随附在 engine/notices/openmp-license.txt 和 engine/notices/openmp-third-party-programs.txt |
 
 Intel OpenMP 动态库适用随附的 Intel Simplified Software License（2022 年 10 月版）。请阅读其使用限制及免责声明。
 
-## 随包文件核对
+## 旧引擎组件核对
 
 下列信息用于定位组件。实际再分发前仍须核对对应来源和条款。这里的版本记录不能代替原许可。
 

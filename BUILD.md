@@ -22,9 +22,9 @@ msbuild QuickTranslate.csproj /t:Rebuild /p:Configuration=Release /p:Platform=x6
 
 ## 配套离线引擎
 
-1. 从本仓库的 Releases 下载与源码版本一致的 Windows x64 成品包。GitHub 自动生成的 Source code 压缩包不含模型和运行库。
-2. 把成品包中的整个 `engine` 文件夹复制到 `bin\x64\Release\`，使其与 `中英快译.exe` 同级。保留其中的词典、双向模型、运行时和第三方许可文件。不要使用他人已经运行过的目录或个人配置。
-3. 如果修改了仓库内的 `engine\translate.py`，将它复制到 `bin\x64\Release\engine\translate.py`，替换成品包里的同名文件。使用相同版本的原始源码时可以跳过此步。
+1. 参照 [README 的准备步骤](README.md#开始使用)，从受信任的 v1.0 离线引擎取出四个资源目录和两个文件，放入 `bin/x64/Release/engine/`。
+2. 复制仓库内的 `engine/translate.py` 到上述目录。保留许可和通知。不要将设置、日志、凭证、用户目录或第三方资源提交到源码仓库。
+3. 新版 ZIP 只提供升级所需的程序、脚本和文档，不能用它代替旧版的模型与运行库。
 
 关键文件及用途如下。
 
@@ -36,11 +36,11 @@ msbuild QuickTranslate.csproj /t:Rebuild /p:Configuration=Release /p:Platform=x6
 | `engine\en_zh\` 和 `engine\zh_en\` | 两个方向的分词器和翻译模型 |
 | `engine\words.db` | 英汉离线词典 |
 
-## 验证候选包
+## 验证升级包
 
 v1.1.0 继续采用 v1.0 的模型与运行时。核对来源后使用原始干净的 engine 目录，并以当前源码的 translate.py 为准。默认设置为方向键、离线、只预览。个人配置和测试输出不能进入发行包。
 
-在仓库根目录以本机 MSBuild 构建独立测试入口，传入已解包成品的 engine 目录和可写测试输出目录。示例路径仅作占位。
+在仓库根目录以本机 MSBuild 构建独立测试入口，传入按上文合并后的 engine 目录和可写测试输出目录。示例路径仅作占位。
 
 ```bat
 msbuild QuickTranslate.csproj /t:Rebuild /p:Platform=x64 /p:RunTests=true /p:OutputPath=bin\Tests\
