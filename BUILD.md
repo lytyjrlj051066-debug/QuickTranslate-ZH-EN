@@ -36,14 +36,17 @@ msbuild QuickTranslate.csproj /t:Rebuild /p:Configuration=Release /p:Platform=x6
 | `engine\en_zh\` 和 `engine\zh_en\` | 两个方向的分词器和翻译模型 |
 | `engine\words.db` | 英汉离线词典 |
 
-## 运行检查
+## 验证候选包
 
-将程序放在当前用户可以写入的目录。离线模型走 CPU 推理，需要 Windows x64 Visual C++ 运行库。截图识别还依赖系统英语 OCR 组件。只运行桌面程序时不需要构建工具或另装 Python。
+v1.1.0 继续采用 v1.0 的模型与运行时。核对来源后使用原始干净的 engine 目录，并以当前源码的 translate.py 为准。默认设置为方向键、离线、只预览。个人配置和测试输出不能进入发行包。
 
-打开 `中英快译.exe`，在设置中确认翻译渠道为「仅本机离线」。1.0 发布包预设方向键组合，按住 ↓，在 0.25 秒内按 ← 截图查英文，或按 → 将输入框中的中文转成英文。
+在仓库根目录以本机 MSBuild 构建独立测试入口，传入已解包成品的 engine 目录和可写测试输出目录。示例路径仅作占位。
 
-如果没有 `engine\preferences.json`，桌面端会使用内置的 `Ctrl + Alt + Q` 和 `Ctrl + Alt + Y`。在设置中选择「方向键组合」并保存即可切换到发布包的快捷键。
+```bat
+msbuild QuickTranslate.csproj /t:Rebuild /p:Platform=x64 /p:RunTests=true /p:OutputPath=bin\Tests\
+bin\Tests\QuickTranslate.Tests.exe "解包位置\engine" "测试结果目录"
+```
 
-用普通文本编辑器测试一段无敏感信息的文字，再框选一段清晰英文验证 OCR。输入框兼容性随应用而异。测试结束后从托盘退出程序。
+在线渠道使用内存模拟响应，OCR 使用生成的英文图。只创建隐藏窗体，无全局快捷键、实际输入或剪贴板修改。测试需 Windows 英语 OCR、同一用户下可用的 DPAPI 和可用离线引擎。测试成功后再用常规构建指令生成正式主程序。
 
-设置保存在 `engine\preferences.json`。请勿将该文件、其临时副本、密钥、截图或个人输入内容提交到仓库。分发完整程序时，请保留发布包中的第三方声明和许可文件。
+另在许可的交互环境验证托盘、方向键、截图框选、富文本及聊天软件操作。不要用私人对话充当测试样本。发行前核对模型、许可、SDK、文件版本、哈希和恢复步骤。

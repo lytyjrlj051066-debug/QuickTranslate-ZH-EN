@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -26,27 +26,60 @@ internal sealed class Options {
     public bool Preview {get;set;}
     public bool AllowCompat {get;set;}
     public bool PinResults {get;set;}
+    public bool AllowWhole {get;set;}
+    public bool AllowService {get;set;}
+    public int Revision {get;set;}
+    internal string Notice;
+    internal bool KeepBackup;
+    internal string Effective {get{return AllowService?Channel:"offline";}}
     public Options(){
-        Capture="Ctrl+Alt+Q"; English="Ctrl+Alt+Y"; Channel="offline";
+        Capture=ArrowSequence.Capture; English=ArrowSequence.English; Channel="offline";Revision=2;
         DeepKey=MsKey=LibreKey=Region="";Server="http://127.0.0.1:5000/translate"; LocalModel="qwen3:4b";
-        AllowCompat=true; Preview=false;
+        AllowCompat=false; Preview=true;
     }
     public Options Copy(){return (Options)MemberwiseClone();}
     internal static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
     internal static readonly string FileName=Path.Combine(Root,"engine","preferences.json");
     internal static JavaScriptSerializer Json {get{return new JavaScriptSerializer{MaxJsonLength=1024*1024};}}
-    public static Options Load(){
-        try{var p=Json.Deserialize<Options>(File.ReadAllText(FileName,Encoding.UTF8));if(p!=null && Labels.ContainsKey(p.Channel))return p;}catch{}
-        return new Options();
+    public static Options Load(){return ReadAt(FileName);}
+    internal static Options ReadAt(string file){
+        if(!File.Exists(file))return new Options();
+        try{
+            var bytes=File.ReadAllText(file,new UTF8Encoding(false,true));
+            var fields=Json.DeserializeObject(bytes) as Dictionary<string,object>;
+            if(fields==null)throw new InvalidDataException();
+            var p=Json.Deserialize<Options>(bytes);
+            if(p==null||p.Channel==null||!Labels.ContainsKey(p.Channel))throw new InvalidDataException();
+            bool old=!fields.ContainsKey("Revision")||p.Revision!=2||
+                !new[]{"AllowService","AllowWhole","AllowCompat","Preview"}.All(k=>fields.ContainsKey(k)&&fields[k] is bool)||
+                !new[]{"Capture","English","Channel"}.All(k=>fields.ContainsKey(k)&&fields[k] is string);
+            if(!Hotkeys.Supported(p)){p.Capture=ArrowSequence.Capture;p.English=ArrowSequence.English;old=true;}
+            if(old){
+                p.AllowCompat=false;p.Preview=true;p.AllowWhole=false;p.AllowService=false;p.Revision=2;
+                p.KeepBackup=true;p.Notice="升级后默认离线预览。可在设置中重新允许联网和替换。";
+            }
+            if(new[]{p.DeepKey,p.MsKey,p.LibreKey}.Any(v=>!String.IsNullOrEmpty(v)&&String.IsNullOrEmpty(Reveal(v)))){
+                p.AllowService=false;p.Preview=true;p.AllowCompat=false;p.AllowWhole=false;p.KeepBackup=true;
+                p.Notice="密钥无法读取，已切换离线预览。重新配置前请保留旧文件。";
+            }
+            if(p.AllowService){try{p.Validate();}catch{p.AllowService=false;p.Preview=true;p.KeepBackup=true;p.Notice="服务设置不完整，已切换到离线预览。";}}
+            return p;
+        }catch{return new Options{KeepBackup=true,Notice="配置无法读取，已使用离线预览。手动保存时会备份旧文件。"};}
     }
     internal static readonly Dictionary<string,string> Labels=new Dictionary<string,string>{
         {"offline","仅本机离线"},{"ollama","本机 Ollama 优先"},{"deepl","DeepL API 优先"},{"azure","微软 Azure 翻译优先"},{"libre","LibreTranslate 优先"}
     };
-    public void Save(){
-        var tmp=FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllText(tmp,Json.Serialize(this),new UTF8Encoding(false));
-        if(File.Exists(FileName))File.Replace(tmp,FileName,null);
-        else File.Move(tmp,FileName);
+    public void Save(){SaveAt(FileName);}
+    internal void SaveAt(string file){
+        var tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            string data=Json.Serialize(this);
+            File.WriteAllText(tmp,data,new UTF8Encoding(false));
+            if(File.ReadAllText(tmp,Encoding.UTF8)!=data)throw new IOException();
+            if(File.Exists(file))File.Replace(tmp,file,KeepBackup?file+"."+Guid.NewGuid().ToString("N")+".bak":null);
+            else File.Move(tmp,file);
+            KeepBackup=false;Notice=null;
+        }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
     }
     public static string Protect(string s){
         if(String.IsNullOrWhiteSpace(s))return "";
@@ -75,11 +108,20 @@ internal class Answer {
     public string error {get;set;}
     public string engine {get;set;}
     public bool fallback {get;set;}
-    public string Label {get{return engine+(fallback?"  ·  首选渠道不可用，已离线翻译":"");}}
+    internal bool attempted;
+    public string Label {get{return engine+(fallback?(attempted?" · 服务请求已尝试，已改用离线翻译":" · 服务未发送，已改用离线翻译"):"");}}
 }
 internal sealed class Engine : IDisposable {
     readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
     Process worker;
+    // Unit tests supply an in-memory transport. Production creates a fresh non-redirecting client.
+    internal Func<HttpMessageHandler> HandlerFactory;
+    internal Func<RequestReview,bool> Confirm;
+    readonly string resources;
+    internal Engine(Func<RequestReview,bool> confirm=null,Func<HttpMessageHandler> handlerFactory=null,string engineFolder=null){
+        resources=engineFolder;
+        Confirm=confirm;HandlerFactory=handlerFactory;
+    }
     DateTime lastUse=DateTime.UtcNow;
     internal int Requests {get;private set;}
     internal int Starts {get;private set;}
@@ -94,14 +136,14 @@ internal sealed class Engine : IDisposable {
     void Start(){
         if(worker!=null && !worker.HasExited)return;
         Stop();
-        string root=Path.Combine(Options.Root,"engine");
+        string root=resources??Path.Combine(Options.Root,"engine");
         var pi=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-I -B -X utf8 -u translate.py"){
             UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=root,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         };
         pi.EnvironmentVariables["PYTHONNOUSERSITE"]="1";
-        pi.EnvironmentVariables["TMP"]=root;pi.EnvironmentVariables["TEMP"]=root;
+        pi.EnvironmentVariables["TMP"]=pi.EnvironmentVariables["TEMP"]=resources==null?root:Path.GetTempPath();
         worker=new Process{StartInfo=pi};
         worker.Start();worker.BeginErrorReadLine(); Starts++;
     }
@@ -112,7 +154,9 @@ internal sealed class Engine : IDisposable {
                 token.ThrowIfCancellationRequested();
                 try{
                     Start();
-                    string raw=Options.Json.Serialize(new {text=text,pair=pair});
+                    // Normalize an explicit negative temperature for the local model only. Never alter service payloads.
+                    string inputText=pair!="zh_en"?text:Regex.Replace(text,@"零下[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(摄氏度|华氏度|°[CF]|℃|℉)","-$1 $2");
+                    string raw=Options.Json.Serialize(new {text=inputText,pair=pair});
                     var input=Encoding.UTF8.GetBytes(raw+"\n");
                     await worker.StandardInput.BaseStream.WriteAsync(input,0,input.Length,token).ConfigureAwait(false);
                     await worker.StandardInput.BaseStream.FlushAsync(token).ConfigureAwait(false);
@@ -132,23 +176,48 @@ internal sealed class Engine : IDisposable {
             throw new Exception("离线翻译未响应。");
         }finally{lastUse=DateTime.UtcNow;gate.Release();}
     }
-    internal async Task<Answer> Translate(string text,string pair,Options options,CancellationToken token){
+    internal async Task<Answer> Translate(string text,string pair,Options options,CancellationToken token,
+                    Scope scope=Scope.Manual,Func<Task<bool>> current=null){
+        token.ThrowIfCancellationRequested();
         if(String.IsNullOrWhiteSpace(text))throw new Exception("没有读到文字，请重新选择。");
         if(text.Length>10000)throw new Exception("本次文字超过一万字符，请先选中需要翻译的段落。");
-        if(options.Channel=="offline")return await Offline(text,pair,token).ConfigureAwait(false);
+        if(pair!="zh_en"&&pair!="en_zh")throw new ArgumentException("翻译方向无效");
+        if(scope!=Scope.Manual&&scope!=Scope.Screenshot&&scope!=Scope.Selection&&scope!=Scope.Whole)
+            throw new OperationCanceledException();
+        var cfg=options.Copy();
+        if(scope==Scope.Whole&&(!cfg.AllowWhole||text.Length>3000))throw new OperationCanceledException();
+        cfg.Channel=cfg.Effective;
+        if(cfg.Channel!="offline")cfg.Validate();
+        if(scope==Scope.Whole || cfg.Channel!="offline"){
+            if(Regex.IsMatch(text,@"[\x00-\x08\x0B\x0C\x0E-\x1F\u202A-\u202E\u2066-\u2069]"))throw new OperationCanceledException();
+            var request=new RequestReview(text,pair,cfg,scope);
+            if(Confirm==null || !Confirm(request))throw new OperationCanceledException();
+            token.ThrowIfCancellationRequested();
+            if(current!=null&&!await current())throw new OperationCanceledException();
+            if(cfg.Channel!=options.Effective || (scope==Scope.Whole && !options.AllowWhole) ||
+               cfg.Server!=options.Server||cfg.LocalModel!=options.LocalModel||
+               cfg.Region!=options.Region||cfg.DeepKey!=options.DeepKey||cfg.MsKey!=options.MsKey||cfg.LibreKey!=options.LibreKey)
+                throw new OperationCanceledException();
+        }
+        token.ThrowIfCancellationRequested();
+        if(cfg.Channel=="offline")return await Offline(text,pair,token).ConfigureAwait(false);
+        bool sent=false;
         try{
-            options.Validate();
             using(var budget=CancellationTokenSource.CreateLinkedTokenSource(token)){
-                budget.CancelAfter(options.Channel=="ollama"?8500:5000);
-                var r=await Preferred(text,pair,options,budget.Token).ConfigureAwait(false);
+                budget.CancelAfter(cfg.Channel=="ollama"?8500:5000);
+                var r=await Preferred(text,pair,cfg,budget.Token,()=>sent=true).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 if(!r.ok || String.IsNullOrWhiteSpace(r.text) || r.text.Trim()==text.Trim() || r.text.Length>Math.Max(250,text.Length*12) ||
                    (pair=="zh_en" && (!Regex.IsMatch(r.text,"[a-zA-Z]")||Regex.IsMatch(r.text,@"[\u3400-\u9fff]"))) ||
                    (pair=="en_zh" && !Regex.IsMatch(r.text,@"[\u3400-\u9fff]")))throw new InvalidDataException();
                 return r;
             }
         }catch{token.ThrowIfCancellationRequested();}
-        var recovery=await Offline(text,pair,token).ConfigureAwait(false);
-        recovery.fallback=true;return recovery;
+        try{
+            var recovery=await Offline(text,pair,token).ConfigureAwait(false);
+            recovery.fallback=true;recovery.attempted=sent;return recovery;
+        }catch(OperationCanceledException){throw;}
+         catch{throw new InvalidOperationException(sent?"服务请求已尝试，离线翻译也未完成。":"无法使用所选渠道和离线模型。");}
     }
     static object At(object value,params string[] path){
         foreach(string name in path){
@@ -156,7 +225,7 @@ internal sealed class Engine : IDisposable {
         }
         return value;
     }
-    async Task<Answer> Preferred(string text,string pair,Options cfg,CancellationToken cancel){
+    async Task<Answer> Preferred(string text,string pair,Options cfg,CancellationToken cancel,Action markSent){
         bool en=pair=="zh_en";
         object body;string[] path;string url,label;
         string source=en?"zh":"en";string target=en?"en":"zh";
@@ -188,9 +257,10 @@ internal sealed class Engine : IDisposable {
                 if(!String.IsNullOrWhiteSpace(cfg.Region))req.Headers.Add("Ocp-Apim-Subscription-Region",cfg.Region.Trim());
             }
             if(cfg.Channel=="deepl")req.Headers.Add("Authorization","DeepL-Auth-Key "+Options.Reveal(cfg.DeepKey));
-            string data;Requests++;
-            using(var http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseDefaultCredentials=false,UseProxy=!req.RequestUri.IsLoopback})){
+            string data;
+            using(var http=new HttpClient(HandlerFactory!=null?HandlerFactory():new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseDefaultCredentials=false,UseProxy=!req.RequestUri.IsLoopback})){
                 http.MaxResponseContentBufferSize=1024*1024;
+                cancel.ThrowIfCancellationRequested();Requests++;markSent();
                 var download=http.SendAsync(req,cancel);
                 if(await Task.WhenAny(download,Task.Delay(Timeout.Infinite,cancel)).ConfigureAwait(false)!=download)throw new TimeoutException();
                 using(var res=await download.ConfigureAwait(false)){

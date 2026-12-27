@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -112,6 +112,28 @@ internal class Sheet : Form {
     protected override bool ProcessCmdKey(ref Message msg,Keys data){if(data==Keys.Escape){Close();return true;}return base.ProcessCmdKey(ref msg,data);}
 }
 
+internal sealed class ReviewWindow : Sheet {
+    internal ReviewWindow(RequestReview r):base("中英快译 · 核对原文",536,406,Cursor.Position){
+        bool local=r.Channel=="offline";
+        Caption(r.RangeLabel+"  ·  "+(r.Direction=="zh_en"?"中译英":"英译中"),22,12,486,30,12f,true,Ink);
+        Caption(local?"本次将翻译整个输入框，请核对范围。":"仅本次发送以下文字至 "+Options.Labels[r.Channel].Replace(" 优先",""),22,47,490,26,9.7f,true,Teal);
+        Put(new TextBox{Text=r.Destination,ReadOnly=true,BorderStyle=BorderStyle.None,BackColor=Color.White,
+            AccessibleName="服务地址",ForeColor=Muted,Multiline=true,ScrollBars=ScrollBars.Vertical},22,79,490,43);
+        Put(new TextBox{Text=Draft.Normalize(r.Text).Replace("\n","\r\n"),ReadOnly=true,Multiline=true,
+            ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.FixedSingle,BackColor=Soft,ForeColor=Ink,
+            Font=Face(11f,false),AccessibleName="原文核对"},22,128,490,170);
+        Caption(r.Text.Length+" 字符  ·  "+(local?"仅本机处理":"取消后不向该服务发送。截图始终留在本机。"),22,303,490,30,9.3f,false,Muted);
+        var cancel=Btn("取消",232,349,105,36,false);cancel.DialogResult=DialogResult.Cancel;
+        var send=Btn(local?"翻译整个输入框":"确认本次发送",351,349,161,36,true);send.DialogResult=DialogResult.OK;
+        CancelButton=cancel;ActiveControl=cancel;
+        TopMost=true;
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        if(Height>area.Height-8){AutoScroll=true;AutoScrollMinSize=new Size(P(528),P(407));Height=area.Height-8;Width+=SystemInformation.VerticalScrollBarWidth;Top=area.Y+3;}
+    }
+    internal static bool Confirm(RequestReview request){
+        using(var dialog=new ReviewWindow(request))return dialog.ShowDialog()==DialogResult.OK;
+    }
+}
 internal sealed class ResultView : Sheet {
     TextBox source,target;
     Label heading,note,caption;
@@ -165,14 +187,15 @@ internal sealed class ResultView : Sheet {
         translate.Text=answer==null?"翻译":"重新翻译";
         source.SelectionStart=source.TextLength;source.SelectionLength=0;target.SelectionStart=0;target.SelectionLength=0;
     }
-    public async Task Translate(){
+    public async Task Translate(Scope scope=Scope.Manual,CancellationToken parent=default(CancellationToken)){
         if(IsDisposed||String.IsNullOrWhiteSpace(source.Text))return;
-        Cancel();var cts=new CancellationTokenSource();running=cts;translate.Enabled=false;copy.Enabled=false;target.Clear();note.Text="正在翻译…";
+        Cancel();var cts=CancellationTokenSource.CreateLinkedTokenSource(parent,CancellationToken.None);running=cts;translate.Enabled=false;copy.Enabled=false;target.Clear();note.Text="正在翻译…";
         string original=source.Text;
         try{
-            var r=await engine.Translate(original,pair,prefs,cts.Token);
+            var r=await engine.Translate(original,pair,prefs,cts.Token,scope,()=>Task.FromResult(!IsDisposed&&running==cts&&original==source.Text));
             if(!IsDisposed && !cts.IsCancellationRequested && original==source.Text){running=null;Display(original,r,"");}
-        }catch(OperationCanceledException){}catch{if(!IsDisposed && !cts.IsCancellationRequested)note.Text="没有取得译文，请缩短原文后重试。";}
+        }catch(OperationCanceledException){if(!IsDisposed&&running==cts)note.Text="已取消本次翻译。";}
+         catch{if(!IsDisposed && !cts.IsCancellationRequested)note.Text=prefs.Effective=="offline"?"未取得译文，请检查文字长度和离线模型。":"未取得译文，已确认的服务可能已接到请求。";}
         finally{if(running==cts)running=null;cts.Dispose();if(!IsDisposed&&running==null)translate.Enabled=true;}
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys data){
@@ -188,10 +211,10 @@ internal sealed class PrefView : Sheet {
     TextBox key,extra;
     Label keyName,extraName,guide,status,offlineInfo;
     Button capture,english;
-    CheckBox preview,compat,login;
+    CheckBox preview,compat,login,whole,service;
     Func<Options,bool,string> save;
     string[] ids;
-    public PrefView(Options prefs,Func<Options,bool,string> apply):base("中英快译设置",556,516,Cursor.Position){
+    public PrefView(Options prefs,Func<Options,bool,string> apply):base("中英快译设置 · v1.1.0",556,582,Cursor.Position){
         original=prefs.Copy();save=apply;TopMost=false;ShowInTaskbar=true;
         Caption("快捷键",24,12,175,35,13f,true,Ink);
         Caption("按住 ↓，在 0.25 秒内按 ← 或 →",196,15,329,27,9f,false,Muted).TextAlign=ContentAlignment.MiddleRight;
@@ -215,24 +238,26 @@ internal sealed class PrefView : Sheet {
         };
         FormClosed+=(o,e)=>menu.Dispose();
         guide=Caption("",25,192,510,46,9.3f,false,Muted);
-        offlineInfo=Caption("  已选中文字时只翻译选区，未选中时翻译整个输入框。\r\n  翻译后不会自动发送。支持撤销的输入框可按 Ctrl+Z 恢复。",25,246,506,60,9.4f,false,Teal);
+        offlineInfo=Caption("  默认仅读取选区。允许整框翻译后，每次仍需确认。\r\n  无法确认选区时，请从托盘打开手动翻译窗口。",25,246,506,60,9.4f,false,Teal);
         offlineInfo.BackColor=Soft;
         keyName=Caption("密钥",25,242,166,28,9.6f,false,Ink);key=Box("",188,242,343,true);
         extraName=Caption("服务地址",25,279,166,28,9.6f,false,Ink);extra=Box("",188,279,343,false);
         Put(new Panel{BackColor=Soft},24,318,508,2);
         preview=Check("中译英时只显示译文，保留输入框原文",328,prefs.Preview);
-        compat=Check("允许在兼容的网页和聊天框中借助复制粘贴替换",362,prefs.AllowCompat);
-        login=Check("登录 Windows 后自动运行",396,Startup.On);
-        status=Caption("",24,427,508,30,9.1f,false,Color.FromArgb(171,60,30));
-        selected=Math.Max(0,Array.IndexOf(ids,prefs.Channel));Change();
-        var dismiss=Btn("取消",311,461,98,36,false);dismiss.Click+=(o,e)=>Close();
-        var commit=Btn("保存设置",421,461,110,36,true);commit.Click+=(o,e)=>Apply();
-        var arrows=Btn("方向键组合",25,461,122,36,false);
+        compat=Check("允许通过剪贴板替换可核实的网页或聊天选区",362,prefs.AllowCompat);
+        whole=Check("无选区时允许核对并翻译整个输入框",396,prefs.AllowWhole);
+        service=Check("允许使用所选翻译服务，每次发送前核对原文",430,prefs.AllowService);
+        login=Check("登录 Windows 后自动运行",464,Startup.On);
+        status=Caption("",24,495,508,30,9.1f,false,Color.FromArgb(171,60,30));
+        selected=Math.Max(0,Array.IndexOf(ids,prefs.Channel));Change();status.Text=prefs.Notice??"";
+        var dismiss=Btn("取消",311,529,98,36,false);dismiss.Click+=(o,e)=>Close();
+        var commit=Btn("保存设置",421,529,110,36,true);commit.Click+=(o,e)=>Apply();
+        var arrows=Btn("方向键组合",25,529,122,36,false);
         arrows.Click+=(o,e)=>{capture.Text=ArrowSequence.Capture;english.Text=ArrowSequence.English;status.Text="保存后启用方向键组合。右键单击托盘图标可暂停快捷键。";};
-        var reset=Btn("还原快捷键",157,461,122,36,false);
-        reset.Click+=(o,e)=>{var def=new Options();capture.Text=def.Capture;english.Text=def.English;status.Text="保存后恢复 Ctrl+Alt+Q 和 Ctrl+Alt+Y。";};
+        var reset=Btn("字母组合",157,529,122,36,false);
+        reset.Click+=(o,e)=>{capture.Text="Ctrl+Alt+Q";english.Text="Ctrl+Alt+Y";status.Text="保存后使用 Ctrl+Alt+Q 和 Ctrl+Alt+Y。";};
         var frame=Screen.FromPoint(Cursor.Position).WorkingArea;
-        if(Height>frame.Height-8){AutoScroll=true;AutoScrollMinSize=new Size(P(547),P(517));Height=frame.Height-8;Width+=SystemInformation.VerticalScrollBarWidth;Top=frame.Y+3;}
+        if(Height>frame.Height-8){AutoScroll=true;AutoScrollMinSize=new Size(P(547),P(583));Height=frame.Height-8;Width+=SystemInformation.VerticalScrollBarWidth;Top=frame.Y+3;}
     }
     CheckBox Check(string s,int y,bool on){return Put(new CheckBox{Text=s,Checked=on,AutoSize=false,Cursor=Cursors.Hand},24,y,512,31);}
     Button HotButton(string label,int y){
@@ -245,8 +270,8 @@ internal sealed class PrefView : Sheet {
             e.Handled=true;e.SuppressKeyPress=true;
             if((e.Control?1:0)+(e.Alt?1:0)+(e.Shift?1:0)<2){status.Text="请用 Ctrl、Alt、Shift 中的至少两个键加一个字母。";return;}
             b.Text=(e.Control?"Ctrl+":"")+(e.Alt?"Alt+":"")+(e.Shift?"Shift+":"")+e.KeyCode.ToString();
-            if(b==capture && english.Text==ArrowSequence.English)english.Text=new Options().English;
-            if(b==english && capture.Text==ArrowSequence.Capture)capture.Text=new Options().Capture;
+            if(b==capture && english.Text==ArrowSequence.English)english.Text="Ctrl+Alt+Y";
+            if(b==english && capture.Text==ArrowSequence.Capture)capture.Text="Ctrl+Alt+Q";
             saved=b.Text;status.Text="";
         };
         return b;
@@ -254,7 +279,7 @@ internal sealed class PrefView : Sheet {
     void Change(){
         key.Text="";extra.Text="";status.Text="";
         string c=ids[selected];channel.Text=Options.Labels[c]+"      ▾";
-        offlineInfo.Visible=c=="offline";
+        offlineInfo.Visible=c=="offline";service.Enabled=c!="offline";service.Checked=c==original.Channel&&c!="offline"&&original.AllowService;
         key.Visible=keyName.Visible=c=="azure"||c=="deepl"||c=="libre";
         extra.Visible=extraName.Visible=c=="azure"||c=="libre"||c=="ollama";
         keyName.Text=c=="libre"?"密钥（可选）":"API 密钥";
@@ -266,11 +291,12 @@ internal sealed class PrefView : Sheet {
         }
         if(c=="offline")guide.Text="在本机识别截图并翻译，文字和截图均不上传。\r\n离线词典支持单词及常见短语。";
         else if(c=="ollama")guide.Text="优先调用本机运行的 Ollama 模型（127.0.0.1:11434）。\r\n需要自行配置模型，连接失败时使用内置离线翻译。";
-        else guide.Text="启用后，待译文字会发送至所选服务，截图留在本机。服务可能收费。\r\n请求失败时自动使用离线翻译。密钥仅供当前 Windows 用户使用。";
+        else guide.Text="勾选允许后逐次核对原文，确认后才发送。服务可能收费。\r\n请求失败时自动使用离线翻译。密钥仅供当前 Windows 用户使用。";
     }
     void Apply(){
         try{
-            var p=original.Copy();p.Channel=ids[selected];p.Preview=preview.Checked;p.AllowCompat=compat.Checked;
+            var p=original.Copy();p.Channel=ids[selected];p.Preview=preview.Checked;p.AllowCompat=compat.Checked;p.AllowWhole=whole.Checked;
+            p.AllowService=p.Channel!="offline"&&service.Checked;p.Revision=2;
             p.Capture=capture.Text;p.English=english.Text;
             switch(p.Channel){
                 case "deepl":p.DeepKey=Options.Protect(key.Text);break;
@@ -278,7 +304,7 @@ internal sealed class PrefView : Sheet {
                 case "libre":p.LibreKey=Options.Protect(key.Text);p.Server=extra.Text.Trim();break;
                 case "ollama":p.LocalModel=extra.Text.Trim();break;
             }
-            p.Validate();string issue=save(p,login.Checked);
+            if(p.AllowService)p.Validate();string issue=save(p,login.Checked);
             if(String.IsNullOrEmpty(issue))Close();else status.Text=issue;
         }catch(Exception ex){status.Text=ex.Message;}
     }

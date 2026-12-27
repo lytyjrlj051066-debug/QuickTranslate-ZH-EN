@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Drawing;
@@ -28,9 +28,9 @@ internal sealed class ClipboardLease {
                 var v=data.GetData(fmt,false);
                 if(v is MemoryStream){var ms=(MemoryStream)v;if(ms.Length>24000000)return null;v=new MemoryStream(ms.ToArray());}
                 else if(v is Image){var img=(Image)v;if(img.Width*(long)img.Height>7500000)return null;v=new Bitmap(img);}
-                else if(!(v is string || v is string[]))continue;
+                else if(!(v is string || v is string[]))return null;
                 copy.SetData(fmt,false,v);have=true;
-            }
+            }else if(fmt!="Locale" && fmt!="OEMText")return null;
         }
         if(!have && CountClipboardFormats()!=0)return null;
         if(stash.original!=Native.GetClipboardSequenceNumber())return null;
@@ -38,74 +38,53 @@ internal sealed class ClipboardLease {
     }
     static MemoryStream IntValue(int value){return new MemoryStream(BitConverter.GetBytes(value));}
     void Return(uint expected){
-        if(expected==original || Native.GetClipboardSequenceNumber()!=expected)return;
+        if(!CanRestore(original,expected,Native.GetClipboardSequenceNumber()))return;
         try{
             if(snapshot!=null)Clipboard.SetDataObject(snapshot,true,1,20);
             else Clipboard.Clear();
         }catch{}
     }
-    internal static async Task<string> ReadSelected(Focus f,bool all){
-        ClipboardLease lease=Save();
-        if(lease==null || !f.Still() || !Native.ModifiersUp() || lease.original!=Native.GetClipboardSequenceNumber())return null;
-        if(!Native.EditKeys(all,true))return null;
-        for(int i=0;i<32;i++){
-            await Task.Delay(18);uint seq=Native.GetClipboardSequenceNumber();
-            if(seq==lease.original)continue;
-            if(!f.Still())return null;
-            IntPtr owner=Native.GetClipboardOwner();uint pid;
-            if(owner==IntPtr.Zero || Native.GetWindowThreadProcessId(owner,out pid)==0 || pid!=f.ProcessId)return null;
-            try{
-                if(!Clipboard.ContainsText())continue;
-                var s=Clipboard.GetText();uint after=Native.GetClipboardSequenceNumber();
-                if(after!=seq&&owner!=Native.GetClipboardOwner())return null;
-                lease.Return(after);return s;
-            }catch(ExternalException){}
-        }
-        return null;
-    }
-    internal static async Task<bool> Paste(Focus f,string text,bool all){
+    internal static bool CanRestore(uint old,uint own,uint current){return old!=own&&own==current;}
+    static async Task<WriteStatus> Paste(Focus f,Draft d,string text,System.Threading.CancellationToken token){
         var lease=Save();
-        if(lease==null||!f.Still()||!Native.ModifiersUp() || lease.original!=Native.GetClipboardSequenceNumber())return false;
+        if(lease==null||!f.Still()||!Native.ModifiersUp()||lease.original!=Native.GetClipboardSequenceNumber())return WriteStatus.Skipped;
         var data=new DataObject();
         data.SetData(DataFormats.UnicodeText,true,Draft.Normalize(text).Replace("\n","\r\n"));
         data.SetData("CanIncludeInClipboardHistory",false,IntValue(0));
         data.SetData("CanUploadToCloudClipboard",false,IntValue(0));
         data.SetData(Excl,false,IntValue(1));
+        if(!d.Same(await Editor.Read(f,false)) || token.IsCancellationRequested || !f.Still() ||
+           !Native.ModifiersUp() || lease.original!=Native.GetClipboardSequenceNumber())return WriteStatus.Skipped;
         Clipboard.SetDataObject(data,true,1,20);
         uint own=Native.GetClipboardSequenceNumber();
-        bool ok=false;
+        bool issued=false;
         try{
-            if(f.Still() && own==Native.GetClipboardSequenceNumber())ok=Native.EditKeys(all,false);
-            if(ok)await Task.Delay(400);
-        }finally{lease.Return(own);}
-        return ok;
-    }
-    internal static async Task<Draft> Capture(Focus f,bool allowCompat){
-        var d=await Editor.Read(f);
-        if(d==null||!f.Still()||d.Mode!="compat")return d;
-        if(!allowCompat || !f.IsChat)return null;
-        var s=await ReadSelected(f,true);
-        if(String.IsNullOrWhiteSpace(s)||!f.Still())return null;
-        d.Full=d.Text=s;d.Selected=true;return d;
-    }
-    internal static async Task<bool> Apply(Focus f,Draft d,string english,bool allowCompat){
-        if(!f.Still()||!Native.ModifiersUp()||!Draft.Safe(d.Text,english)||d.Text.IndexOf('\ufffc')>=0)return false;
-        if(d.Mode=="native")return Editor.NativeApply(f.Handle,d,english,f.Still);
-        if(!allowCompat)return false;
-        var again=await Editor.Read(f);
-        if(again==null||!f.Still()||!Native.ModifiersUp())return false;
-        if(d.Mode=="compat"){
-            if(again.Id!=d.Id || !f.IsChat)return false;
-            var verify=await ReadSelected(f,false);
-            if(verify!=d.Text)return false;
-        }else if(!d.Same(again))return false;
-        if(!await Paste(f,english,!d.Selected))return false;
-        if(!f.Still())return true;
-        if(d.Mode=="uia"){
+            if(!CanRestore(lease.original,own,Native.GetClipboardSequenceNumber()))return WriteStatus.Skipped;
+            if(Clipboard.GetText()!=Draft.Normalize(text).Replace("\n","\r\n")){own=lease.original;return WriteStatus.Skipped;}
+            if(token.IsCancellationRequested||!f.Still()||own!=Native.GetClipboardSequenceNumber())return WriteStatus.Skipped;
+            issued=true;
+            if(!Native.PasteKeys())return WriteStatus.Uncertain;
+            await Task.Delay(400);
+            if(!f.Still()||token.IsCancellationRequested)return WriteStatus.Uncertain;
             var after=await Editor.Read(f);
-            return after==null || after.Id!=d.Id || (after.Full!=null && Draft.Normalize(after.Full).Contains(Draft.Normalize(english).Trim()));
+            return f.Still() && d.VerifiedAfter(after,text)?WriteStatus.Verified:WriteStatus.Uncertain;
+        }catch{return issued?WriteStatus.Uncertain:WriteStatus.Skipped;}
+        finally{lease.Return(own);}
+    }
+    internal static bool MayApply(Draft d,string english,Options options,bool canceled){
+        return !canceled && d!=null && d.Known && !options.Preview && (d.Selected||options.AllowWhole) &&
+            (d.Mode=="native" || (d.Mode=="uia" && d.Selected && options.AllowCompat)) && Draft.Safe(d.Text,english);
+    }
+    internal static async Task<WriteStatus> Apply(Focus f,Draft d,string english,Options options,System.Threading.CancellationToken token){
+        if(!MayApply(d,english,options,token.IsCancellationRequested)||!f.Still()||!Native.ModifiersUp())return WriteStatus.Skipped;
+        if(!d.Same(await Editor.Read(f,options.AllowWhole))||token.IsCancellationRequested||!f.Still()||!Native.ModifiersUp())return WriteStatus.Skipped;
+        if(d.Mode=="native"){
+            try{
+                bool ok=Editor.NativeApply(f.Handle,d,english,()=>!token.IsCancellationRequested&&f.Still()&&Native.ModifiersUp());
+                return ok?WriteStatus.Verified:WriteStatus.Uncertain;
+            }catch{return WriteStatus.Uncertain;}
         }
-        return true;
+        return await Paste(f,d,english,token);
     }
 }
 }

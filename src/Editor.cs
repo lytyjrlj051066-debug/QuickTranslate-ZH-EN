@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -54,12 +54,11 @@ internal static class Native {
         return written==count;
     }
     // Only called by an explicit editor hotkey. Never synthesize Enter, a mouse click or a window switch.
-    internal static bool EditKeys(bool all,bool copy){
+    internal static bool PasteKeys(){
         if(!ModifiersUp())return false;
         var strokes=new List<Stroke>();
         Action<ushort,bool> add=(k,down)=>strokes.Add(new Stroke{kind=1,key=k,flags=down?0u:2u});
-        add(17,true);if(all){add(65,true);add(65,false);}
-        ushort code=copy?(ushort)67:(ushort)86;add(code,true);add(code,false);add(17,false);
+        add(17,true);add(86,true);add(86,false);add(17,false);
         return SendInput((uint)strokes.Count,strokes.ToArray(),40)==strokes.Count;
     }
 }
@@ -72,6 +71,7 @@ internal sealed class Focus {
         var info=new Native.GUI();info.Size=Marshal.SizeOf(info);
         if(thread==0||!Native.GetGUIThreadInfo(thread,ref info)||info.Focus==IntPtr.Zero||(info.Flags&30)!=0)return null;
         uint focusProc;Native.GetWindowThreadProcessId(info.Focus,out focusProc);
+        if(focusProc!=proc)return null;
         string name="";try{using(var p=Process.GetProcessById((int)proc))name=p.ProcessName.ToLowerInvariant();}catch{return null;}
         if(name.Length==0||Regex.IsMatch(name,@"^(sldworks|acad|cmd|pwsh|powershell|powershell_ise|conhost|openconsole|windowsterminal|wezterm-gui|putty|mintty|mstsc|vmware-vmx|1password|keepass.*|bitwarden|credentialuibroker|logonui|explorer|taskmgr|regedit|devenv|ssms|excel|code|rider64|idea64|pycharm64)$") || proc==Process.GetCurrentProcess().Id)return null;
         string cls=Native.Class(info.Focus);
@@ -92,14 +92,13 @@ internal class Draft {
     public bool Same(Draft other){return other!=null && Mode==other.Mode && other.Id==Id && Full==other.Full && Text==other.Text && Selected==other.Selected && Start==other.Start && End==other.End;}
     public static string Normalize(string value){return (value??"").Replace("\r\n","\n").Replace('\r','\n');}
     public static bool HasHan(string t){return Regex.IsMatch(t,@"[\u3400-\u9fff\uf900-\ufaff]");}
-    public static bool Safe(string text,string result){
-        if(String.IsNullOrWhiteSpace(result)||!Regex.IsMatch(result,"[a-zA-Z]")||HasHan(result)||result.Contains("\u2581")||result.Contains("QZX")||result.Contains("<unk>")||Regex.IsMatch(result,@"[\x00-\x08\x0b\x0c\x0e-\x1f]"))return false;
-        if(Normalize(text).Count(c=>c=='\n')!=Normalize(result).Count(c=>c=='\n'))return false;
-        if(result.Length>Math.Max(180,text.Length*10) || result.Length<text.Length/5)return false;
-        foreach(Match m in Regex.Matches(text,@"(?:https?://|www\.)[a-zA-Z0-9_~:/?#\[\]@!$&'()*+,;=%.\-]*[a-zA-Z0-9_~/#=&%\-]|[\w.+\-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|[A-Za-z]:\\[a-zA-Z0-9_.\\\-]+|[0-9]+(?:[.:][0-9]+)*|[\uD800-\uDBFF][\uDC00-\uDFFF]")){
-            if(!result.Contains(m.Value))return false;
-        }
-        return true;
+    public static bool Safe(string text,string result){return Review.Reason(text,result)==null;}
+    public Scope Range {get{return !Known?Scope.Unknown:(Selected?Scope.Selection:Scope.EmptySelection);}}
+    public bool Known;
+    public bool VerifiedAfter(Draft after,string replacement){
+        if(after==null || after.Id!=Id || after.Mode!=Mode || Full==null || replacement==null)return false;
+        if(!Selected || Start<0 || End<=Start || End>Full.Length || Full.Substring(Start,End-Start)!=Text)return false;
+        return Normalize(after.Full)==Normalize(Full.Substring(0,Start)+replacement+Full.Substring(End));
     }
 }
 internal static class Editor {
@@ -107,8 +106,12 @@ internal static class Editor {
     static long Call(IntPtr h,int code,int a,int b){
         IntPtr r;if(Native.Timeout(h,code,(IntPtr)a,(IntPtr)b,2,450,out r)==IntPtr.Zero)throw new Exception("输入框未响应，请重新尝试。");return r.ToInt64();
     }
-    internal static Draft NativeRead(IntPtr h){
+    internal static Draft NativeRead(IntPtr h){return NativeRead(h,true);}
+    static Draft NativeRead(IntPtr h,bool permitWhole){
         if((Native.GetWindowLong(h,-16)&(0x20|0x800))!=0 || !Native.IsWindowEnabled(h) || Call(h,0x00D2,0,0)!=0)return null;
+        long before=Call(h,EM_GETSEL,0,0);
+        if((before&65535)==65535 || ((before>>16)&65535)==65535)return null;
+        if(!permitWhole && (before&65535)==((before>>16)&65535))return new Draft{Mode="native",Id=h.ToString(),Known=true};
         int size=(int)Call(h,14,0,0);if(size<1)return null;
         if(size>60000)throw new Exception("文档较长，请在独立的输入框中使用中译英。");
         var b=new StringBuilder(size+2);IntPtr result;
@@ -117,8 +120,8 @@ internal static class Editor {
         if(rich)raw=raw.Replace("\r\n","\r");
         long sel=Call(h,EM_GETSEL,0,0);
         int start=(int)(sel&65535),end=(int)((sel>>16)&65535);
-        if(end>raw.Length || start>end)return null;
-        return new Draft{Mode="native",Id=h.ToString(),Full=raw,Start=start,End=end,Selected=end>start,Text=end>start?raw.Substring(start,end-start):raw,Document=rich};
+        if(sel!=before || end>raw.Length || start>end || (result.ToInt64()!=size && !rich))return null;
+        return new Draft{Mode="native",Known=true,Id=h.ToString(),Full=raw,Start=start,End=end,Selected=end>start,Text=end>start?raw.Substring(start,end-start):raw,Document=rich};
     }
     internal static bool NativeApply(IntPtr h,Draft d,string translated,Func<bool> focused){
         if(!focused()||!d.Same(NativeRead(h))||!focused())return false;
@@ -132,65 +135,56 @@ internal static class Editor {
         IntPtr r;
         if(Native.TimeoutString(h,EM_REPLACESEL,(IntPtr)1,replace,2,600,out r)==IntPtr.Zero)return false;
         var after=NativeRead(h);
-        return after!=null && Draft.Normalize(after.Full)==Draft.Normalize(d.Full.Substring(0,s)+replace+d.Full.Substring(e));
+        return focused() && after!=null && Draft.Normalize(after.Full)==Draft.Normalize(d.Full.Substring(0,s)+replace+d.Full.Substring(e));
     }
     static string Identity(AutomationElement el){return String.Join("/",el.GetRuntimeId().Select(x=>x.ToString()).ToArray());}
-    internal static Draft UiaRead(Focus focus){
+    internal static Draft UiaRead(Focus focus,bool permitWhole){
         var el=AutomationElement.FocusedElement;
         if(el==null || !focus.Still())return null;
         var cur=el.Current;
-        if(cur.IsPassword || !cur.IsEnabled || !cur.HasKeyboardFocus)return null;
+        if(cur.IsPassword || !cur.IsEnabled || !cur.HasKeyboardFocus || cur.ProcessId!=focus.ProcessId)return null;
         var type=cur.ControlType;
         var id=Identity(el);
-        object val,obj;
-        bool canValue=el.TryGetCurrentPattern(ValuePattern.Pattern,out val);
-        var vp=val as ValuePattern;
-        if(canValue && vp!=null && vp.Current.IsReadOnly)return null;
-        bool valid=type==ControlType.Edit||type==ControlType.ComboBox;
         bool doc=type==ControlType.Document;
-        bool canText=el.TryGetCurrentPattern(TextPattern.Pattern,out obj);
+        object val,obj;
+        var vp=el.TryGetCurrentPattern(ValuePattern.Pattern,out val)?val as ValuePattern:null;
+        if(vp!=null && vp.Current.IsReadOnly)return null;
+        if(type!=ControlType.Edit&&type!=ControlType.ComboBox&&!doc&&type!=ControlType.Custom&&type!=ControlType.Pane)return null;
+        if(!el.TryGetCurrentPattern(TextPattern.Pattern,out obj))return null;
         var tp=obj as TextPattern;
-        string selection="",full=null;
-        int start=0,end=0;
-        if(canText && tp!=null){
-            var range=tp.DocumentRange;
-            object ro=range.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
-            bool editable=ro is bool && !(bool)ro;
-            if(ro is bool && (bool)ro && !valid)return null;
-            if(!valid && editable && (doc||type==ControlType.Custom||type==ControlType.Pane))valid=true;
-            if(valid){
-                var sels=tp.GetSelection();
-                if(sels.Length>1)return null;
-                if(sels.Length==1){
-                    var sel=sels[0];selection=sel.GetText(10001)??"";
-                    if(selection.Length>0){
-                        var prefix=range.Clone();prefix.MoveEndpointByRange(System.Windows.Automation.Text.TextPatternRangeEndpoint.End,sel,System.Windows.Automation.Text.TextPatternRangeEndpoint.Start);
-                        start=prefix.GetText(30001).Length;end=start+selection.Length;
-                    }
-                }
-                full=range.GetText(60001);
-            }
+        if(tp==null||tp.SupportedTextSelection==SupportedTextSelection.None)return null;
+        var range=tp.DocumentRange;
+        var ro=range.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
+        if(ro is bool?(bool)ro:vp==null)return null;
+        var sels=tp.GetSelection();
+        if(sels==null||sels.Length!=1)return null;
+        var sel=sels[0];
+        bool selected=sel.CompareEndpoints(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start,sel,
+                                           System.Windows.Automation.Text.TextPatternRangeEndpoint.End)<0;
+        if(!selected&&!permitWhole)return new Draft{Id=id,Known=true,Mode="uia"};
+        string selection=selected?sel.GetText(10001):"";
+        if(selected&&(String.IsNullOrEmpty(selection)||selection.Length>10000))return null;
+        if(!focus.Still())return null;
+        string full=range.GetText(60001);
+        if(String.IsNullOrWhiteSpace(full)||full.Length>60000)return null;
+        int start=0;
+        if(selected){
+            var prefix=range.Clone();
+            prefix.MoveEndpointByRange(System.Windows.Automation.Text.TextPatternRangeEndpoint.End,sel,
+                                       System.Windows.Automation.Text.TextPatternRangeEndpoint.Start);
+            start=prefix.GetText(60001).Length;
+            if(start+selection.Length>full.Length||full.Substring(start,selection.Length)!=selection)return null;
         }
-        if(!valid && canValue && (doc||type==ControlType.Custom))valid=true;
-        if(!valid && !focus.IsChat)return null;
-        if(String.IsNullOrEmpty(full) && canValue && vp!=null)full=vp.Current.Value;
-        if(String.IsNullOrWhiteSpace(full)&&String.IsNullOrWhiteSpace(selection)){
-            if((focus.IsChat && (focus.HasCaret||valid)) || (valid && !canText && !canValue))
-                return new Draft{Id=id,Mode="compat",Text="",Full="",Document=doc};
-            return null;
-        }
-        if(full==null)full=selection;
-        if(full.Length>60000)return null;
-        if(doc && selection.Length==0 && full.Length>2000)throw new Exception("当前文档较长，请先选中要翻译的段落。");
-        return new Draft{Mode="uia",Document=doc,Id=id,Start=start,End=end,Selected=selection.Length>0,Full=full,Text=selection.Length>0?selection:full.TrimEnd('\r','\n','\u200b')};
+        if(!focus.Still()||!el.Current.HasKeyboardFocus)return null;
+        return new Draft{Mode="uia",Known=true,Document=doc,Id=id,Start=start,End=start+selection.Length,
+            Selected=selected,Full=full,Text=selected?selection:full};
     }
-    internal static async Task<Draft> Read(Focus f){
+    internal static async Task<Draft> Read(Focus f,bool permitWhole=true){
         if(f==null||!f.Still())return null;
-        if(f.IsEdit)return NativeRead(f.Handle);
-        var t=Task.Run(()=>UiaRead(f));
+        if(f.IsEdit)return NativeRead(f.Handle,permitWhole);
+        var t=Task.Run(()=>{try{return UiaRead(f,permitWhole);}catch{return null;}});
         if(await Task.WhenAny(t,Task.Delay(1600))!=t)return null;
-        try{return await t;}catch(ElementNotAvailableException){return null;}catch(InvalidOperationException){return null;}
+        return await t;
     }
 }
-
 }

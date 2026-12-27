@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -64,9 +64,9 @@ internal sealed class Hotkeys : NativeWindow,IDisposable {
     }
     bool Register(int id,string label){uint m,k;return Parse(label,out m,out k) && Native.RegisterHotKey(Handle,id,m,k);}
     internal static bool Supported(Options p){
-        uint m,k;
+        uint m,k,m2,k2;
         return (p.Capture==ArrowSequence.Capture && p.English==ArrowSequence.English) ||
-            (p.Capture!=p.English && Parse(p.Capture,out m,out k) && Parse(p.English,out m,out k));
+            (Parse(p.Capture,out m,out k) && Parse(p.English,out m2,out k2) && (k!=k2 || m!=m2));
     }
     public string Bind(Options p){
         Clear();
@@ -115,7 +115,7 @@ internal sealed class Tray : ApplicationContext {
     readonly Hotkeys shortcuts;
     readonly NotifyIcon icon;
     readonly ContextMenuStrip menu;
-    readonly Engine engine=new Engine();
+    readonly Engine engine=new Engine(ReviewWindow.Confirm);
     readonly System.Windows.Forms.Timer clock;
     readonly EventWaitHandle showPrefs,quit;
     readonly ToolStripMenuItem commandSnip,english,channel,pause;
@@ -126,7 +126,7 @@ internal sealed class Tray : ApplicationContext {
     string issue;
     int ticks;
     internal Tray(bool open){
-        prefs=Options.Load();if(!File.Exists(Options.FileName))prefs.Save();
+        prefs=Options.Load();
         menu=new ContextMenuStrip{ShowImageMargin=false,Font=new Font("Microsoft YaHei UI",9.7f)};
         icon=new NotifyIcon{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath),Text="中英快译",ContextMenuStrip=menu};
         commandSnip=Add("截图翻译",()=>Trigger(1));
@@ -148,7 +148,7 @@ internal sealed class Tray : ApplicationContext {
     void Tick(object s,EventArgs e){
         if(quit.WaitOne(0)){ExitThread();return;}
         if(showPrefs.WaitOne(0))Settings();
-        if(++ticks==5 && issue!=null && !paused)Tell(issue);
+        if(++ticks==5 && !paused){if(issue!=null)Tell(issue);else if(prefs.Notice!=null)Tell(prefs.Notice);}
         if(!paused && shortcuts.ArrowMode && !shortcuts.Listening){
             shortcuts.Clear();issue="方向键监听已停止，将自动重试。";UpdateTray();
         }
@@ -170,7 +170,7 @@ internal sealed class Tray : ApplicationContext {
         pause.Text=paused?"恢复快捷键":"暂停快捷键";
         commandSnip.Text="截图查英文      "+prefs.Capture+(paused?"（暂停）":shortcuts.Q?"":"（未启用）");
         english.Text="输入转英文      "+prefs.English+(paused?"（暂停）":shortcuts.Y?"":"（未启用）");
-        string route=Options.Labels[prefs.Channel];channel.Text="翻译渠道      "+route;
+        string route=Options.Labels[prefs.Effective];channel.Text="翻译渠道      "+route;
         icon.Text="中英快译  ·  "+route+"\n"+(paused?"快捷键已暂停":issue!=null?"请检查快捷键设置":"截图 "+prefs.Capture+"    中译英 "+prefs.English);
     }
     void Tell(string message){if(!shuttingDown)icon.ShowBalloonTip(2800,"中英快译",message,ToolTipIcon.Info);}
@@ -189,6 +189,9 @@ internal sealed class Tray : ApplicationContext {
         if(!Hotkeys.Supported(p))return "请选择方向键组合，或为两项功能设置字母组合键。";
         string problem=rebind?shortcuts.Bind(p):null;
         if(problem!=null){issue=shortcuts.Bind(prefs);UpdateTray();return problem;}
+        if(prefs.Preview&&!p.Preview && MessageBox.Show(prefWindow,"仅在选区、焦点和数字等校验通过时自动替换。机器翻译仍可能有误。确定启用吗？","启用自动替换",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
+            if(rebind)issue=shortcuts.Bind(prefs);UpdateTray();return "已保留仅预览设置。";
+        }
         try{
             if(old!=login)Startup.Set(login);p.Save();
         }catch{
@@ -232,7 +235,7 @@ internal sealed class Tray : ApplicationContext {
                 string raw=await ReadScreen.Recognize(piece);
                 if(card.IsDisposed||token.IsCancellationRequested)return;
                 if(String.IsNullOrWhiteSpace(raw)){card.Display("",null,"未识别到英文，请放大文字后再框选。");return;}
-                card.Display(raw,null,"");await card.Translate();
+                card.Display(raw,null,"");await card.Translate(Scope.Screenshot,token);
             }
         }
     }
@@ -240,35 +243,49 @@ internal sealed class Tray : ApplicationContext {
         if(f==null){Tell("请在可编辑的普通输入框内使用中译英。");return;}
         if(!await Native.Released()||!f.Still())return;
         token.ThrowIfCancellationRequested();
-        var d=await ClipboardLease.Capture(f,prefs.AllowCompat);
-        if(d==null||String.IsNullOrWhiteSpace(d.Text)){
-            Tell("没有读到可编辑文字。可在托盘点“输入转英文”手动翻译。");return;
+        var options=prefs.Copy();
+        var d=await Editor.Read(f,options.AllowWhole);
+        if(!f.Still()||token.IsCancellationRequested)return;
+        if(d==null||d.Range==Scope.Unknown){
+            Tell("无法确认选区。请通过托盘的“输入转英文”粘贴要翻译的部分。");return;
         }
+        if(!d.Selected && !options.AllowWhole){
+            Tell("请先选中文字。也可以在设置中启用整框翻译确认。");return;
+        }
+        if(String.IsNullOrWhiteSpace(d.Text)){Tell("未读到文字，请重新选择。");return;}
         if(!Draft.HasHan(d.Text)){Tell("没有检测到中文，已保留原文。");return;}
         if(d.Text.Length>10000 || (!d.Selected && d.Text.Length>3000)){
             Tell("文字较长，请先选中要翻译的段落，每次最多一万字符。");return;
         }
         if(!f.Still())return;
-        var options=prefs.Copy();
-        var answer=await engine.Translate(d.Text,"zh_en",options,token);
+        var scope=d.Selected?Scope.Selection:Scope.Whole;
+        Answer answer;
+        try{
+            answer=await engine.Translate(d.Text,"zh_en",options,token,scope,async ()=>{
+                if(!f.Still())return false;
+                var fresh=await Editor.Read(f,options.AllowWhole);
+                return !shuttingDown && !token.IsCancellationRequested && f.Still() && d.Same(fresh);
+            });
+        }catch(OperationCanceledException){if(!token.IsCancellationRequested)Tell("确认已取消或输入框有变化，未继续翻译。");return;}
+         catch(InvalidOperationException){Tell("未完成翻译，请检查服务、模型和依赖。若已确认，服务可能已接到请求。");return;}
         token.ThrowIfCancellationRequested();
         if(shuttingDown)return;
         if(!f.Still()){Tell("输入焦点已变，已取消替换。");return;}
-        string detail=null;
-        if(options.Preview)detail=answer.Label;
-        else if(!Draft.Safe(d.Text,answer.text)||d.Text.IndexOf('\ufffc')>=0)detail="请核对译文中的数字、符号和格式，原文已保留。";
-        else if(!options.AllowCompat && d.Mode!="native")detail="兼容粘贴已关闭，可复制译文。";
-        else{
-            bool changed=false;
-            try{changed=await ClipboardLease.Apply(f,d,answer.text,options.AllowCompat);}catch{}
-            if(changed){if(answer.fallback)Tell("首选渠道无响应，本次已使用离线翻译。");return;}
-            detail="未能确认输入框或选区状态，请检查原文后再复制。";
-        }
-        if(f.Still()&&!shuttingDown && !token.IsCancellationRequested){
-            var again=await Editor.Read(f);
-            if(!f.Still() || (again!=null&&d.Mode!="compat"&&!d.Same(again))){Tell("输入内容有变化，未继续替换。");return;}
-            NewView("zh_en",new Rectangle(Cursor.Position,Size.Empty),d.Text,answer,detail);
-        }
+        string reason=Review.Reason(d.Text,answer.text);
+        string detail=reason!=null?reason+"，请人工复核。":answer.Label;
+        if(ClipboardLease.MayApply(d,answer.text,options,token.IsCancellationRequested)){
+            WriteStatus result;
+            try{result=await ClipboardLease.Apply(f,d,answer.text,options,token);}
+            catch{result=WriteStatus.Uncertain;}
+            if(result==WriteStatus.Verified){if(answer.fallback)Tell(answer.Label);return;}
+            if(result==WriteStatus.Uncertain){Tell("写回结果待核对。请检查原输入框，未自动重试。");return;}
+            detail="未满足写回条件，请核对原文。";
+        }else if(reason==null&&!options.Preview)detail="此输入框仅支持预览，请手动复制译文。";
+        if(answer.fallback&&detail!=answer.Label)detail=(answer.attempted?"已尝试服务，改用离线。":"已改用离线。")+detail;
+        if(!f.Still()||shuttingDown||token.IsCancellationRequested)return;
+        var again=await Editor.Read(f,options.AllowWhole);
+        if(!f.Still()||!d.Same(again)||shuttingDown||token.IsCancellationRequested){Tell("输入内容有变化，未继续替换。");return;}
+        NewView("zh_en",new Rectangle(Cursor.Position,Size.Empty),d.Text,answer,detail);
     }
     protected override void ExitThreadCore(){
         shuttingDown=true;clock.Stop();clock.Dispose();
